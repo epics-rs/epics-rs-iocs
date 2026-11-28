@@ -3,10 +3,10 @@
 use std::any::Any;
 
 use epics_rs::base::error::{CaError, CaResult};
-use epics_rs::base::server::recgbl::alarm_status;
+use epics_rs::base::server::recgbl::{EventMask, alarm_status};
 use epics_rs::base::server::record::{
-    AlarmSeverity, CommonFields, DeclaredFields, FieldDesc, FieldIx, FieldMetadataOverride,
-    ProcessOutcome, Record, declared_set,
+    AlarmSeverity, CommonFields, FieldDesc, FieldIx, FieldMetadataOverride, Monitor, Record,
+    declared_set,
 };
 use epics_rs::base::types::EpicsValue;
 
@@ -399,20 +399,57 @@ impl Record for VsRecord {
         Ok(())
     }
 
-    /// C `vsRecord.c::process`'s tail: `monitor()` latches the previous-value
-    /// shadows, then `chgc` is cleared.
-    ///
-    /// doc/upstream-c-defects.md #18 — not applicable in this framework. C's
-    /// `monitor()` posted the `IG1S`/`IG2S`/`DGSS` setting fields via
-    /// `pvs->chgc & IGn_FIELD`, because EPICS base does not auto-post a field on
-    /// `dbPutField`. Those branches were already dead in C: `readWrite_vs` zeroed
-    /// `chgc` during the `pact == 0` pass, before `monitor()` ever runs. And
-    /// here there is no observable to restore even if they fired: `IG1S`/`IG2S`/
-    /// `DGSS` are `pp(TRUE)` non-primary fields, so the framework posts them at
-    /// caput time (and again on value change via the shadow), by construction.
-    /// The port therefore keeps the unconditional shadow latch below and adds no
-    /// change-flag-gated posts.
-    fn process(&mut self) -> CaResult<ProcessOutcome> {
+    /// C `vsRecord.c::monitor`: a readback posts when it moved or the alarm
+    /// did, a setting when it moved or `special()` flagged it, each with
+    /// `recGblResetAlarms | DBE_VALUE | DBE_LOG`. `chgc` is cleared here
+    /// because C's `process()` clears it right after `monitor()`.
+    fn monitor(&mut self, m: &mut Monitor<'_>) {
+        static POSTS: [FieldIx; 28] = declared_set(
+            VS_FIELDS,
+            [
+                "VAL", "PRES", "IG1S", "IG2S", "DGSS", "SP1S", "SP2S", "SP3S", "SP4S", "IG1R",
+                "IG2R", "DGSR", "FLTR", "SP1", "SP2", "SP3", "SP4", "SP5", "SP6", "SP1R", "SP2R",
+                "SP3R", "SP4R", "LPRS", "CGAP", "LCAP", "CGBP", "LCBP",
+            ],
+        );
+        let alarm = !m.alarm_mask().is_empty();
+        let mask = m.alarm_mask() | EventMask::VALUE | EventMask::LOG;
+        let set = |bit: u16| self.chgc & bit != 0;
+        let posts = [
+            alarm || self.pval != self.val,
+            alarm || self.ppre != self.pres,
+            set(IG1_FIELD) || self.pi1s != self.ig1s,
+            set(IG2_FIELD) || self.pi2s != self.ig2s,
+            set(DGS_FIELD) || self.pdss != self.dgss,
+            set(SP1_FIELD) || self.pss[0] != self.sps[0],
+            set(SP2_FIELD) || self.pss[1] != self.sps[1],
+            set(SP3_FIELD) || self.pss[2] != self.sps[2],
+            set(SP4_FIELD) || self.pss[3] != self.sps[3],
+            alarm || self.pig1 != self.ig1r,
+            alarm || self.pig2 != self.ig2r,
+            alarm || self.pdgs != self.dgsr,
+            alarm || self.pflt != self.fltr,
+            alarm || self.psp[0] != self.sp[0],
+            alarm || self.psp[1] != self.sp[1],
+            alarm || self.psp[2] != self.sp[2],
+            alarm || self.psp[3] != self.sp[3],
+            alarm || self.psp[4] != self.sp[4],
+            alarm || self.psp[5] != self.sp[5],
+            alarm || self.psr[0] != self.spr[0],
+            alarm || self.psr[1] != self.spr[1],
+            alarm || self.psr[2] != self.spr[2],
+            alarm || self.psr[3] != self.spr[3],
+            alarm || self.plpe != self.lprs,
+            alarm || self.pcga != self.cgap,
+            alarm || self.plca != self.lcap,
+            alarm || self.pcgb != self.cgbp,
+            alarm || self.plcb != self.lcbp,
+        ];
+        for (&ix, post) in POSTS.iter().zip(posts) {
+            if post {
+                m.post_ix(ix, mask);
+            }
+        }
         self.pval = self.val;
         self.ppre = self.pres;
         self.pi1s = self.ig1s;
@@ -431,22 +468,6 @@ impl Record for VsRecord {
         self.pcgb = self.cgbp;
         self.plcb = self.lcbp;
         self.chgc = 0;
-        Ok(ProcessOutcome::complete())
-    }
-
-    /// C posts every readback field with the cycle's alarm mask when the alarm
-    /// transitioned, even if its value did not change (`monitor()`'s
-    /// `|| (alrm_chg_flg)` clauses). The `*S` setting fields are not in that
-    /// list — their posts are gated on `chgc` / their own shadow.
-    fn alarm_cycle_monitored_fields(&self) -> DeclaredFields {
-        static MONITORED: [FieldIx; 21] = declared_set(
-            VS_FIELDS,
-            [
-                "VAL", "PRES", "IG1R", "IG2R", "DGSR", "FLTR", "SP1", "SP2", "SP3", "SP4", "SP5",
-                "SP6", "SP1R", "SP2R", "SP3R", "SP4R", "LPRS", "CGAP", "LCAP", "CGBP", "LCBP",
-            ],
-        );
-        &MONITORED
     }
 
     fn check_alarms(&mut self, common: &mut CommonFields) {
@@ -563,20 +584,59 @@ mod tests {
         assert_eq!(r.chgc, 0);
     }
 
+    /// `vsRecord.c::monitor`: an alarm change posts every readback even
+    /// though none moved, a setting only when `special()` flagged it, and a
+    /// quiet cycle posts nothing.
     #[test]
-    fn process_latches_the_shadow_fields_and_clears_the_change_mask() {
-        let mut r = VsRecord {
-            val: 1e-7,
-            pres: 1e-7,
-            sp: [1, 0, 1, 0, 1, 0],
-            chgc: IG1_FIELD,
-            ..Default::default()
-        };
-        r.process().unwrap();
-        assert_eq!(r.pval, 1e-7);
-        assert_eq!(r.ppre, 1e-7);
-        assert_eq!(r.psp, [1, 0, 1, 0, 1, 0]);
-        assert_eq!(r.chgc, 0);
+    fn an_alarm_change_posts_every_readback() {
+        use epics_rs::base::runtime::task::{background_arm, test_block_on};
+        use epics_rs::base::server::database::PvDatabase;
+        use epics_rs::base::types::DbFieldType;
+
+        background_arm();
+        test_block_on(async {
+            let db = PvDatabase::new();
+            let rec = VsRecord {
+                dev_ran: true,
+                hhsv: 2, // MAJOR
+                hihi: 1e-3,
+                val: 1e-6,
+                ..Default::default()
+            };
+            db.add_record("VS", Box::new(rec)).await.unwrap();
+            let cell = db.get_record("VS").unwrap();
+            let sub = |field| {
+                cell.write()
+                    .add_subscriber(field, 1, DbFieldType::Double, 0x07)
+                    .unwrap()
+            };
+            let (mut ig1r, mut lcbp, mut sp1s) = (sub("IG1R"), sub("LCBP"), sub("SP1S"));
+            db.process_record("VS").await.unwrap();
+            for rx in [&mut ig1r, &mut lcbp, &mut sp1s] {
+                while rx.try_recv().is_ok() {}
+            }
+
+            db.process_record("VS").await.unwrap();
+            assert!(ig1r.try_recv().is_err(), "a quiet cycle posted IG1R");
+
+            cell.write()
+                .record
+                .put_field("HIHI", EpicsValue::Float(1e-9))
+                .unwrap();
+            db.process_record("VS").await.unwrap();
+            for rx in [&mut ig1r, &mut lcbp] {
+                let ev = rx.try_recv().expect("no readback post on the alarm change");
+                assert!(ev.mask().contains(EventMask::ALARM | EventMask::VALUE));
+            }
+            assert!(sp1s.try_recv().is_err(), "SP1S followed the alarm");
+
+            let common = cell.read().common.clone();
+            cell.write().record.special("SP1S", true, &common).unwrap();
+            db.process_record("VS").await.unwrap();
+            assert!(sp1s.try_recv().is_ok(), "chgc did not post SP1S");
+            db.process_record("VS").await.unwrap();
+            assert!(sp1s.try_recv().is_err(), "chgc outlived its cycle");
+        });
     }
 
     #[test]

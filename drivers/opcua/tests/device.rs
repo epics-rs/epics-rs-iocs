@@ -418,24 +418,54 @@ fn bo_sends_rval() {
 
 #[test]
 fn mbbo_direct_reads_back_val_and_its_bits_from_the_shifted_raw() {
+    use epics_rs::base::runtime::task::{background_arm, test_block_on};
+    use epics_rs::base::server::database::{ProcStack, PvDatabase};
+
     let registry = registry();
     let mut record = MbboDirectRecord::default();
     record.put_field("SHFT", EpicsValue::UShort(4)).unwrap();
-    let mut device = bind(&registry, &mut record, "S ns=2;s=Node monitor=n");
+    let device = bind(&registry, &mut record, "S ns=2;s=Node monitor=n");
     let leaf = leaf(&registry);
 
-    incoming(&mut device, &leaf, &mut record, Variant::UInt32(0x50));
+    // The bits follow VAL at the record's monitor() (mbboDirectRecord.c:240),
+    // which only the database's process cycle runs.
+    background_arm();
+    test_block_on(async {
+        let db = PvDatabase::new();
+        db.add_record("REC", Box::new(record)).await.unwrap();
+        let cell = db.get_record("REC").unwrap();
+        {
+            let mut inst = cell.write();
+            inst.common.dtyp = opcua::device_support::DTYP.into();
+            inst.device = Some(Box::new(device));
+        }
+        let v = Variant::UInt32(0x50);
+        {
+            let mut leaf = leaf.lock();
+            leaf.state = ConnectionStatus::Up;
+            leaf.incoming = Some(v.clone());
+            leaf.push(Update::new(
+                ProcessReason::IncomingData,
+                Some(v),
+                StatusCode::Good,
+                SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+            ));
+        }
+        db.process_record_readback("REC", &mut ProcStack::new())
+            .await
+            .unwrap();
 
-    // RVAL keeps the raw the server sent. The C shifts `prec->rval` in place
-    // (devOpcua.cpp:908-910), leaving RVAL equal to VAL until the next put
-    // recomputes it; the record's own readback keeps the two fields apart.
-    assert_eq!(field(&record, "RVAL"), EpicsValue::ULong(0x50));
-    assert_eq!(field(&record, "VAL"), EpicsValue::Long(5));
-    // The bits follow VAL at the record's monitor() (mbboDirectRecord.c:240).
-    record.monitor_value_changed();
-    assert_eq!(field(&record, "B0"), EpicsValue::UChar(1));
-    assert_eq!(field(&record, "B1"), EpicsValue::UChar(0));
-    assert_eq!(field(&record, "B2"), EpicsValue::UChar(1));
+        let inst = cell.read();
+        let record = &*inst.record;
+        // RVAL keeps the raw the server sent. The C shifts `prec->rval` in place
+        // (devOpcua.cpp:908-910), leaving RVAL equal to VAL until the next put
+        // recomputes it; the record's own readback keeps the two fields apart.
+        assert_eq!(field(record, "RVAL"), EpicsValue::ULong(0x50));
+        assert_eq!(field(record, "VAL"), EpicsValue::Long(5));
+        assert_eq!(field(record, "B0"), EpicsValue::UChar(1));
+        assert_eq!(field(record, "B1"), EpicsValue::UChar(0));
+        assert_eq!(field(record, "B2"), EpicsValue::UChar(1));
+    });
 }
 
 // ------------------------------------------------------------------ enumerations

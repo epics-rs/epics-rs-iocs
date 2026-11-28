@@ -3,9 +3,9 @@
 use std::any::Any;
 
 use epics_rs::base::error::{CaError, CaResult};
-use epics_rs::base::server::recgbl::alarm_status;
+use epics_rs::base::server::recgbl::{EventMask, alarm_status};
 use epics_rs::base::server::record::{
-    AlarmSeverity, CommonFields, DeclaredFields, FieldDesc, FieldIx, FieldMetadataOverride,
+    AlarmSeverity, CommonFields, FieldDesc, FieldIx, FieldMetadataOverride, Monitor,
     ProcessOutcome, Record, declared_set,
 };
 use epics_rs::base::types::{EpicsValue, PvString};
@@ -649,11 +649,12 @@ impl Record for DigitelRecord {
         ]
     }
 
-    /// C posts every readback with the cycle's alarm mask when the alarm
-    /// transitioned, even if the value did not change (`monitor()`'s
-    /// `|| alrm_chg_flg` clauses).
-    fn alarm_cycle_monitored_fields(&self) -> DeclaredFields {
-        static MONITORED: [FieldIx; 35] = declared_set(
+    /// C `digitelRecord.c::monitor`: a readback posts when it differs from
+    /// its `I*` copy or the alarm changed, and MODL/TYPE/VERS post every
+    /// cycle, each with `recGblResetAlarms | DBE_VALUE | DBE_LOG`. The copies
+    /// are taken before I/O, by device support's `read_begin`.
+    fn monitor(&mut self, m: &mut Monitor<'_>) {
+        static READBACKS: [FieldIx; 35] = declared_set(
             DIGITEL_FIELDS,
             [
                 "VAL", "LVAL", "MODR", "BAKR", "COOL", "BKIN", "SET1", "SET2", "SET3", "SET4",
@@ -662,7 +663,54 @@ impl Record for DigitelRecord {
                 "S4VR", "TONL", "CRNT", "VOLT", "ERR",
             ],
         );
-        &MONITORED
+        static ALWAYS: [FieldIx; 3] = declared_set(DIGITEL_FIELDS, ["MODL", "TYPE", "VERS"]);
+        let alarm = !m.alarm_mask().is_empty();
+        let mask = m.alarm_mask() | EventMask::VALUE | EventMask::LOG;
+        let moved = [
+            self.ival != self.val,
+            self.ilva != self.lval,
+            self.imod != self.modr,
+            self.ibak != self.bakr,
+            self.icol != self.cool,
+            self.ibkn != self.bkin,
+            self.isp[0] != self.set[0],
+            self.isp[1] != self.set[1],
+            self.isp[2] != self.set[2],
+            self.isp[3] != self.set[3],
+            self.iacw != self.accw,
+            self.iaci != self.acci,
+            self.ipty != self.ptyp,
+            self.is_[0] != self.spr[0],
+            self.ih[0] != self.shr[0],
+            self.im[0] != self.smr[0],
+            self.ii[0] != self.svr[0],
+            self.is_[1] != self.spr[1],
+            self.ih[1] != self.shr[1],
+            self.im[1] != self.smr[1],
+            self.ii[1] != self.svr[1],
+            self.is_[2] != self.spr[2],
+            self.ih[2] != self.shr[2],
+            self.im[2] != self.smr[2],
+            self.ii[2] != self.svr[2],
+            self.ib3 != self.s3br,
+            self.it3 != self.s3tr,
+            self.is_[3] != self.spr[3],
+            self.ih[3] != self.shr[3],
+            self.im[3] != self.smr[3],
+            self.ii[3] != self.svr[3],
+            self.iton != self.tonl,
+            self.icrn != self.crnt,
+            self.ivol != self.volt,
+            self.ierr != self.err,
+        ];
+        for (&ix, moved) in READBACKS.iter().zip(moved) {
+            if alarm || moved {
+                m.post_ix(ix, mask);
+            }
+        }
+        for &ix in &ALWAYS {
+            m.post_ix(ix, mask);
+        }
     }
 
     fn check_alarms(&mut self, common: &mut CommonFields) {
@@ -858,6 +906,49 @@ mod tests {
         r.process().unwrap();
         assert_eq!(r.val, 1e-9);
         assert!(!r.dev_ran);
+    }
+
+    /// `digitelRecord.c::monitor`: an alarm change posts every readback even
+    /// though none left its `I*` copy, and MODL posts on every cycle.
+    #[test]
+    fn an_alarm_change_posts_every_readback() {
+        use epics_rs::base::runtime::task::{background_arm, test_block_on};
+        use epics_rs::base::server::database::PvDatabase;
+        use epics_rs::base::types::DbFieldType;
+
+        background_arm();
+        test_block_on(async {
+            let db = PvDatabase::new();
+            let rec = DigitelRecord {
+                dev_ran: true,
+                hhsv: 2, // MAJOR
+                ..Default::default()
+            };
+            db.add_record("DG", Box::new(rec)).await.unwrap();
+            let cell = db.get_record("DG").unwrap();
+            let sub = |field, ty| cell.write().add_subscriber(field, 1, ty, 0x07).unwrap();
+            let mut crnt = sub("CRNT", DbFieldType::Double);
+            let mut s4vr = sub("S4VR", DbFieldType::Double);
+            let mut modl = sub("MODL", DbFieldType::String);
+            db.process_record("DG").await.unwrap();
+            for rx in [&mut crnt, &mut s4vr, &mut modl] {
+                while rx.try_recv().is_ok() {}
+            }
+
+            db.process_record("DG").await.unwrap();
+            assert!(crnt.try_recv().is_err(), "a quiet cycle posted CRNT");
+            assert!(modl.try_recv().is_ok(), "MODL skipped a cycle");
+
+            cell.write()
+                .record
+                .put_field("HIHI", EpicsValue::Double(-1.0))
+                .unwrap();
+            db.process_record("DG").await.unwrap();
+            for rx in [&mut crnt, &mut s4vr] {
+                let ev = rx.try_recv().expect("no readback post on the alarm change");
+                assert!(ev.mask().contains(EventMask::ALARM | EventMask::VALUE));
+            }
+        });
     }
 
     #[test]
