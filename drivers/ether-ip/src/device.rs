@@ -24,7 +24,7 @@ use epics_rs::base::server::device_support::{
 use epics_rs::base::server::ioc_app::DeviceSupportContext;
 use epics_rs::base::server::recgbl::{alarm_status, rec_gbl_record_error};
 use epics_rs::base::server::record::{
-    AlarmSeverity, CommonFields, Record, SCAN_1ST_PERIODIC, ScanType, menu_scan,
+    AlarmSeverity, CommonFields, RawReadback, Record, SCAN_1ST_PERIODIC, ScanType, menu_scan,
 };
 use epics_rs::base::types::EpicsValue;
 
@@ -1017,12 +1017,12 @@ impl EtherIpDevice {
                 follow!(
                     get_bits(&data.buf, element, mask, bits),
                     |plc: &u32| *plc != rval,
-                    |plc: u32| if record.apply_raw_readback(plc as i32) {
-                        Ok(Follow::Copied)
-                    } else {
-                        record
+                    |plc: u32| match record.apply_raw_readback(plc as i32) {
+                        RawReadback::Applied => Ok(Follow::Copied),
+                        RawReadback::Rejected => Ok(Follow::Kept),
+                        RawReadback::Declined => record
                             .set_val(EpicsValue::Long(plc as i32))
-                            .map(|()| Follow::Copied)
+                            .map(|()| Follow::Copied),
                     }
                 )
             }

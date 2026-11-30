@@ -56,7 +56,7 @@ use epics_rs::base::server::device_support::{
     PropertyPost,
 };
 use epics_rs::base::server::recgbl::alarm_status::{COMM_ALARM, READ_ALARM, WRITE_ALARM};
-use epics_rs::base::server::record::{ProcessContext, Record, ScanType};
+use epics_rs::base::server::record::{ProcessContext, RawReadback, Record, ScanType};
 use epics_rs::base::types::{EpicsValue, WallTime};
 use epics_rs::ca::server::ioc_app::DeviceSupportContext;
 
@@ -1061,10 +1061,9 @@ fn put(record: &mut dyn Record, name: &str, value: EpicsValue) -> Result<(), Str
 /// Hand a raw value to the record's own inverse conversion (MASK, SHFT, the
 /// state table, the breakpoint table).
 fn raw_readback(record: &mut dyn Record, raw: u32) -> Result<(), String> {
-    if record.apply_raw_readback(raw as i32) {
-        Ok(())
-    } else {
-        Err("the record has no raw readback".to_string())
+    match record.apply_raw_readback(raw as i32) {
+        RawReadback::Applied | RawReadback::Rejected => Ok(()),
+        RawReadback::Declined => Err("the record has no raw readback".to_string()),
     }
 }
 
