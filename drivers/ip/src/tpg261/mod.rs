@@ -151,7 +151,7 @@ impl Job {
         let name = &self.name;
         let user = || AsynUser::new(0).with_addr(ADDR).with_timeout(TIMEOUT);
         let nwrite = match port.call(
-            &RequestOp::OctetWrite {
+            &mut RequestOp::OctetWrite {
                 data: data.to_vec(),
             },
             user(),
@@ -199,7 +199,7 @@ impl Job {
     fn exchange(&self, port: &mut dyn PortCalls, ex: &mut Exchange) {
         // C overwrites this status with the write's, unread.
         let _ = port.call(
-            &RequestOp::SetInputEos {
+            &mut RequestOp::SetInputEos {
                 eos: b"\r\n".to_vec(),
             },
             AsynUser::new(0).with_addr(ADDR),
@@ -876,7 +876,7 @@ mod tests {
     struct Wire(Vec<String>);
 
     impl PortCalls for Wire {
-        fn call(&mut self, op: &RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
+        fn call(&mut self, op: &mut RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
             let reads = self.0.iter().filter(|s| *s == "read").count();
             Ok(match op {
                 RequestOp::SetInputEos { eos } => {

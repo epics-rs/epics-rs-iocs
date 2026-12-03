@@ -76,9 +76,9 @@ impl CellBody for Job {
     /// the first with the read's and never reads the second.
     fn process(&self, port: &mut dyn PortCalls) {
         let data = READ_COMMAND.to_vec();
-        let _ = port.call(&RequestOp::OctetWrite { data }, user());
+        let _ = port.call(&mut RequestOp::OctetWrite { data }, user());
         let eos = TERM.to_vec();
-        let _ = port.call(&RequestOp::SetInputEos { eos }, user());
+        let _ = port.call(&mut RequestOp::SetInputEos { eos }, user());
         let (read, status) = port
             .octet_read(OctetReadOp::Read { buf_size: NCHAR }, user())
             .into_parts();
@@ -318,8 +318,8 @@ mod tests {
     }
 
     impl PortCalls for Wire {
-        fn call(&mut self, op: &RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
-            self.log.push(match op {
+        fn call(&mut self, op: &mut RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
+            self.log.push(match &*op {
                 RequestOp::SetInputEos { eos } => format!("ieos {eos:?}"),
                 RequestOp::OctetWrite { data } => format!("write {data:?}"),
                 RequestOp::OctetRead { buf_size, .. } => format!("read {buf_size}"),

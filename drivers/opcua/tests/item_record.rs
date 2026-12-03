@@ -542,9 +542,58 @@ fn the_nodes_status_lands_in_statcode_and_stattext() {
     // The status is not a failure of the *action*: the C clears UDF for every
     // reason but the three failures.
     assert!(!record.value_is_undefined());
-    // OSTATCODE latches the code the record has now shown, so the next process
-    // that finds the same code posts nothing.
-    assert_eq!(record.ostatcode, record.statcode);
+}
+
+#[test]
+fn a_status_change_posts_statcode_and_stattext_once() {
+    use epics_rs::base::runtime::task::{background_arm, test_block_on};
+    use epics_rs::base::server::database::PvDatabase;
+    use epics_rs::base::server::recgbl::EventMask;
+    use epics_rs::base::types::DbFieldType;
+
+    background_arm();
+    test_block_on(async {
+        let db = PvDatabase::new();
+        db.add_record("ITEM", Box::new(OpcuaItemRecord::default()))
+            .await
+            .unwrap();
+        let cell = db.get_record("ITEM").unwrap();
+        let mut code = cell
+            .write()
+            .add_subscriber("STATCODE", 1, DbFieldType::ULong, 0x07)
+            .unwrap();
+        let mut text = cell
+            .write()
+            .add_subscriber("STATTEXT", 2, DbFieldType::String, 0x07)
+            .unwrap();
+        db.process_record("ITEM").await.unwrap();
+        for rx in [&mut code, &mut text] {
+            while rx.try_recv().is_ok() {}
+        }
+
+        {
+            let mut inst = cell.write();
+            let bad = StatusCode::BadNodeIdUnknown;
+            inst.record
+                .put_field("STATCODE", EpicsValue::ULong(bad.bits()))
+                .unwrap();
+            inst.record
+                .put_field("STATTEXT", EpicsValue::String("BadNodeIdUnknown".into()))
+                .unwrap();
+        }
+        db.process_record("ITEM").await.unwrap();
+        for rx in [&mut code, &mut text] {
+            let ev = rx.try_recv().expect("the status change posted nothing");
+            assert!(ev.mask().contains(EventMask::VALUE | EventMask::LOG));
+        }
+
+        db.process_record("ITEM").await.unwrap();
+        assert!(code.try_recv().is_err(), "an unchanged STATCODE posted");
+        assert!(
+            text.try_recv().is_err(),
+            "an unchanged STATCODE posted STATTEXT"
+        );
+    });
 }
 
 // ------------------------------------------------------------- the binding order

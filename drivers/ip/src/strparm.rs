@@ -241,16 +241,16 @@ impl CellBody for Job {
         let mut ex = self.exchange.lock().unwrap();
         let eos = self.term.clone();
         if self.output {
-            if let Err(e) = port.call(&RequestOp::SetOutputEos { eos }, self.user()) {
+            if let Err(e) = port.call(&mut RequestOp::SetOutputEos { eos }, self.user()) {
                 self.eos_failed("setOutputEos", &e);
             }
             let data = c_str(&ex.send).to_vec();
-            ex.status = match port.call(&RequestOp::OctetWrite { data }, self.user()) {
+            ex.status = match port.call(&mut RequestOp::OctetWrite { data }, self.user()) {
                 Ok(_) => 0,
                 Err(e) => e.c_status_code(),
             };
         } else {
-            if let Err(e) = port.call(&RequestOp::SetInputEos { eos }, self.user()) {
+            if let Err(e) = port.call(&mut RequestOp::SetInputEos { eos }, self.user()) {
                 self.eos_failed("setInputEos", &e);
             }
             let (read, status) = port
@@ -735,8 +735,8 @@ mod tests {
     }
 
     impl PortCalls for Wire {
-        fn call(&mut self, op: &RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
-            self.log.push(match op {
+        fn call(&mut self, op: &mut RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
+            self.log.push(match &*op {
                 RequestOp::SetInputEos { eos } => format!("ieos {eos:?}"),
                 RequestOp::SetOutputEos { eos } => format!("oeos {eos:?}"),
                 RequestOp::OctetWrite { data } => {

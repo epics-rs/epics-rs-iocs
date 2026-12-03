@@ -346,7 +346,6 @@ mod tests {
         );
         src.codec = Some(Codec {
             name: CodecName::BSLZ4,
-            compressed_size: 0,
             level: 0,
             shuffle: 0,
             compressor: 0,

@@ -22,7 +22,8 @@
 use std::any::Any;
 
 use epics_rs::base::error::{CaError, CaResult};
-use epics_rs::base::server::record::{FieldDesc, ProcessOutcome, Record};
+use epics_rs::base::server::recgbl::EventMask;
+use epics_rs::base::server::record::{FieldDesc, FieldIx, Monitor, Record, declared_set};
 use epics_rs::base::types::{DbFieldType, DbfCode, EpicsValue, PvString};
 
 use crate::queue::ProcessReason;
@@ -278,21 +279,18 @@ impl Record for OpcuaItemRecord {
         Ok(())
     }
 
-    /// The C's `monitor()` (`opcuaItemRecord.cpp:138-148`): STATCODE and
-    /// STATTEXT are posted when the status code changed, and OSTATCODE — which
-    /// is only there to detect that change — is never posted.
-    ///
-    /// The framework's change-detection loop posts every field that changed over
-    /// the pass, so latching OSTATCODE here is what makes the STATCODE/STATTEXT
-    /// posts land exactly on the cycles the C posts them, and
-    /// [`Record::event_posted_fields`] keeps OSTATCODE itself out of the loop.
-    fn process(&mut self) -> CaResult<ProcessOutcome> {
-        self.ostatcode = self.statcode;
-        Ok(ProcessOutcome::complete())
-    }
-
-    fn event_posted_fields(&self) -> &'static [&'static str] {
-        &["OSTATCODE"]
+    /// C `opcuaItemRecord.cpp::monitor`: STATCODE and STATTEXT post with
+    /// `recGblResetAlarms | DBE_VALUE | DBE_LOG` when the status code changed;
+    /// OSTATCODE only detects that change and is never posted.
+    fn monitor(&mut self, m: &mut Monitor<'_>) {
+        static POSTS: [FieldIx; 2] = declared_set(FIELDS, ["STATCODE", "STATTEXT"]);
+        if self.ostatcode != self.statcode {
+            let mask = m.alarm_mask() | EventMask::VALUE | EventMask::LOG;
+            for &ix in &POSTS {
+                m.post_ix(ix, mask);
+            }
+            self.ostatcode = self.statcode;
+        }
     }
 
     /// The C clears UDF on any action that did not report a failure, and never

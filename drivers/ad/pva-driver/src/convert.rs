@@ -315,12 +315,10 @@ pub fn decode_nt_nd_array(pool: &DriverPool, value: &PvField) -> Result<DriverAr
         // A compressed frame holds the array's bytes.
         let original_data_type = codec_parameters_dtype(codec_s)?;
         let name = codec_name_from_str(&codec_name_str)?;
-        let compressed_size = scalar_int(s, "compressedSize")? as usize;
         (
             NDDataType::UInt8,
             Some(Codec {
                 name,
-                compressed_size,
                 level: 0,
                 shuffle: 0,
                 compressor: 0,
@@ -412,6 +410,8 @@ mod tests {
             },
             dimension: dims,
             attribute: Vec::new(),
+            descriptor: String::new(),
+            display: Default::default(),
         }
     }
 
@@ -585,7 +585,7 @@ mod tests {
             .as_ref()
             .expect("codec must be Some for compressed array");
         assert_eq!(codec.name, CodecName::LZ4);
-        assert_eq!(codec.compressed_size, 4);
+        assert_eq!(arr.compressed_size(), 4);
         assert_eq!(codec.original_data_type, NDDataType::UInt16);
         assert_eq!(codec.level, 0);
         assert_eq!(codec.shuffle, 0);

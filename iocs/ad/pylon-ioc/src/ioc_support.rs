@@ -66,27 +66,6 @@ pub fn register(ioc: &mut epics_rs::ad_plugins::ioc::AdIoc) {
             let runtime = create_pylon(&claim, &camera_id, max_memory, NDArrayOutput::new())
                 .map_err(|e| format!("failed to create ADPylon: {e}"))?;
 
-            // The CA client behind the `EPICS_PV` entries of an
-            // NDAttributesFile; C's PVAttribute uses the IOC's CA context.
-            let (client, handle) = ctx.block_on(async {
-                (
-                    epics_rs::ca::client::CaClient::new().await,
-                    tokio::runtime::Handle::current(),
-                )
-            });
-            let client = Arc::new(client.map_err(|e| format!("CA client: {e}"))?);
-            runtime
-                .port_handle()
-                .with_driver_blocking(move |driver: &mut ADPylon| {
-                    driver
-                        .ad
-                        .owner
-                        .attributes()
-                        .lock()
-                        .set_ca_client(client, handle)
-                })
-                .map_err(|e| e.to_string())?;
-
             claim
                 .publish(
                     runtime.port_handle().clone(),

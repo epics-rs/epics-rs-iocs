@@ -56,7 +56,7 @@ use epics_rs::base::server::device_support::{
     PropertyPost,
 };
 use epics_rs::base::server::recgbl::alarm_status::{COMM_ALARM, READ_ALARM, WRITE_ALARM};
-use epics_rs::base::server::record::{ProcessContext, Record, ScanType};
+use epics_rs::base::server::record::{ProcessContext, RawReadback, Record, ScanType};
 use epics_rs::base::types::{EpicsValue, WallTime};
 use epics_rs::ca::server::ioc_app::DeviceSupportContext;
 
@@ -484,6 +484,24 @@ impl OpcuaDevice {
         }
     }
 
+    /// Hand a raw value to the record's own inverse conversion (MASK, SHFT,
+    /// the state table, the breakpoint table); `udf` is what an applied
+    /// readback makes of UDF. A raw the record refuses leaves VAL as it is
+    /// and UDF as the pop set it: the C skips `val = value; udf = isnan(val)`
+    /// when `cvtRawToEngBpt` fails (`devOpcua.cpp:676-687`).
+    fn raw_readback(
+        &self,
+        record: &mut dyn Record,
+        raw: u32,
+        udf: impl FnOnce(&dyn Record) -> DeviceUdf,
+    ) -> Result<DeviceReadOutcome, String> {
+        match record.apply_raw_readback(raw as i32) {
+            RawReadback::Applied => Ok(DeviceReadOutcome::computed(udf(record))),
+            RawReadback::Rejected => Ok(DeviceReadOutcome::computed(self.popped_udf())),
+            RawReadback::Declined => Err("the record has no raw readback".to_string()),
+        }
+    }
+
     /// One update the record popped.
     fn deliver(&mut self, update: Update, record: &mut dyn Record) -> CaResult<DeviceReadOutcome> {
         self.timestamp = Some(update.timestamp);
@@ -598,8 +616,7 @@ impl OpcuaDevice {
             // (`record_trait.rs:533-549`; C `processBo`/`processMbbo`).
             Op::Bo | Op::MbboDirect => {
                 let v: u32 = value::read_scalar(data, choices)?;
-                raw_readback(record, v)?;
-                Ok(DeviceReadOutcome::computed(DeviceUdf::Defined))
+                Ok(self.raw_readback(record, v, |_| DeviceUdf::Defined)?)
             }
             Op::Enum => self.store_enum(data, choices, record),
             Op::Analog => self.store_analog(data, choices, record),
@@ -663,8 +680,7 @@ impl OpcuaDevice {
             // value until the record's next forward conversion rebuilds it. Here
             // RVAL keeps the masked raw.
             let masked = raw & ulong(record, "MASK")?;
-            raw_readback(record, masked)?;
-            Ok(DeviceReadOutcome::computed(DeviceUdf::Defined))
+            Ok(self.raw_readback(record, masked, |_| DeviceUdf::Defined)?)
         } else {
             // mbbi converts RVAL itself: mask, shift, state lookup
             // (`mbbiRecord.c::convert`).
@@ -757,23 +773,24 @@ impl OpcuaDevice {
             // (`devOpcua.cpp:659-680` == `AoRecord::convert_readback`). Without
             // conversion it is the plain ASLO/AOFF scaling
             // (`apply_float64_readback`).
-            if converts {
-                let raw: i32 = value::read_scalar(data, choices)?;
-                raw_readback(record, raw as u32)?;
-            } else {
-                let v: f64 = value::read_scalar(data, choices)?;
-                if !record.apply_float64_readback(v) {
-                    return Err("the record has no float64 readback".to_string().into());
-                }
-            }
             // `prec->udf = std::isnan(prec->val)` (`devOpcua.cpp:686`), over
             // the VAL the record's readback just rebuilt.
-            let udf = if double(record, "VAL").is_ok_and(f64::is_nan) {
-                DeviceUdf::Undefined
-            } else {
-                DeviceUdf::Defined
+            let udf = |record: &dyn Record| {
+                if double(record, "VAL").is_ok_and(f64::is_nan) {
+                    DeviceUdf::Undefined
+                } else {
+                    DeviceUdf::Defined
+                }
             };
-            return Ok(DeviceReadOutcome::computed(udf));
+            if converts {
+                let raw: i32 = value::read_scalar(data, choices)?;
+                return Ok(self.raw_readback(record, raw as u32, udf)?);
+            }
+            let v: f64 = value::read_scalar(data, choices)?;
+            if !record.apply_float64_readback(v) {
+                return Err("the record has no float64 readback".to_string().into());
+            }
+            return Ok(DeviceReadOutcome::computed(udf(record)));
         }
 
         if converts {
@@ -1056,16 +1073,6 @@ fn put(record: &mut dyn Record, name: &str, value: EpicsValue) -> Result<(), Str
     record
         .put_field(name, value)
         .map_err(|e| format!("cannot set {name}: {e}"))
-}
-
-/// Hand a raw value to the record's own inverse conversion (MASK, SHFT, the
-/// state table, the breakpoint table).
-fn raw_readback(record: &mut dyn Record, raw: u32) -> Result<(), String> {
-    if record.apply_raw_readback(raw as i32) {
-        Ok(())
-    } else {
-        Err("the record has no raw readback".to_string())
-    }
 }
 
 fn field(record: &dyn Record, name: &str) -> Result<EpicsValue, String> {

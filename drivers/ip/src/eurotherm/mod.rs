@@ -131,7 +131,7 @@ impl CellBody for Job {
         let user = AsynUser::new(0)
             .with_addr(ADDR)
             .with_timeout_opt(timeout_from_secs(self.timeout));
-        let _ = port.call(&RequestOp::OctetWrite { data }, user);
+        let _ = port.call(&mut RequestOp::OctetWrite { data }, user);
         self.reentry.end();
     }
 
@@ -442,7 +442,7 @@ mod tests {
     struct Wire(Vec<Vec<u8>>);
 
     impl PortCalls for Wire {
-        fn call(&mut self, op: &RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
+        fn call(&mut self, op: &mut RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
             if let RequestOp::OctetWrite { data } = op {
                 self.0.push(data.clone());
             }

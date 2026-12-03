@@ -439,7 +439,7 @@ impl Reads {
     /// `0`; any other error leaves `slot` as it was, as a C read that fails
     /// before writing its output does.
     fn read_i32(&self, port: &mut dyn PortCalls, reason: McaReason, slot: &mut i32) {
-        match port.call(&RequestOp::Int32Read, self.user(reason)) {
+        match port.call(&mut RequestOp::Int32Read, self.user(reason)) {
             Ok(got) => *slot = got.int_val.unwrap_or(*slot),
             Err(AsynError::ParamUndefined(_)) => *slot = 0,
             Err(_) => {}
@@ -448,7 +448,7 @@ impl Reads {
 
     /// See [`Self::read_i32`].
     fn read_f64(&self, port: &mut dyn PortCalls, reason: McaReason, slot: &mut f64) {
-        match port.call(&RequestOp::Float64Read, self.user(reason)) {
+        match port.call(&mut RequestOp::Float64Read, self.user(reason)) {
             Ok(got) => *slot = got.float_val.unwrap_or(*slot),
             Err(AsynError::ParamUndefined(_)) => *slot = 0.0,
             Err(_) => {}
@@ -463,8 +463,8 @@ impl Reads {
     /// status sample (C writes `0` to the `mcaReadStatus` reason itself
     /// first), then read the five status scalars.
     fn read_status(&self, port: &mut dyn PortCalls) {
-        let write = RequestOp::Int32Write { value: 0 };
-        let _ = port.call(&write, self.user(McaReason::ReadStatus));
+        let mut write = RequestOp::Int32Write { value: 0 };
+        let _ = port.call(&mut write, self.user(McaReason::ReadStatus));
         let mut status = *self.status.lock().unwrap();
         let mut acquiring = i32::from(status.acquiring);
         self.read_i32(port, McaReason::Acquiring, &mut acquiring);
@@ -484,8 +484,8 @@ impl Reads {
         let max_elements = self.nuse.load(Ordering::Relaxed).max(0) as usize;
         // C reads into its kept `data`, so the driver sees the last read.
         let buf = self.data.lock().unwrap().clone();
-        let op = RequestOp::Int32ArrayRead { buf, max_elements };
-        if let Ok(got) = port.call(&op, self.user(McaReason::Data)) {
+        let mut op = RequestOp::Int32ArrayRead { buf, max_elements };
+        if let Ok(got) = port.call(&mut op, self.user(McaReason::Data)) {
             *self.data.lock().unwrap() = got.int32_array.unwrap_or_default();
         }
     }

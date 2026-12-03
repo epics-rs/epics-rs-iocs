@@ -136,10 +136,11 @@ impl Job {
         }
         if read.data.len() == vac_sen::READ_SIZE {
             // C prints this at ERROR whatever the flush returned.
-            let (status, error) = match port.call(&RequestOp::Flush, user(self.addr, IO_TIMEOUT)) {
-                Ok(_) => (0, String::new()),
-                Err(e) => (e.status() as i32, e.message()),
-            };
+            let (status, error) =
+                match port.call(&mut RequestOp::Flush, user(self.addr, IO_TIMEOUT)) {
+                    Ok(_) => (0, String::new()),
+                    Err(e) => (e.status() as i32, e.message()),
+                };
             self.trace(
                 TraceMask::ERROR,
                 format_args!(
