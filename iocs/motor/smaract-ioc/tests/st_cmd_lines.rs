@@ -170,7 +170,8 @@ async fn check_requests(lines: &[Vec<String>]) -> BTreeSet<String> {
         assert!(!list.include_unopened, "{req}: an include is not found");
         assert!(!list.entries.is_empty(), "{req} names no PV");
         for entry in &list.entries {
-            let (record, field) = entry.pv_name.split_once('.').unwrap();
+            let pv_name = entry.pv_name.as_str_lossy();
+            let (record, field) = pv_name.split_once('.').unwrap();
             let Some((record, kind)) = records.get_key_value(record) else {
                 panic!("{req}: {} is not a record the script loads", entry.pv_name);
             };
