@@ -410,6 +410,8 @@ mod tests {
             },
             dimension: dims,
             attribute: Vec::new(),
+            descriptor: String::new(),
+            display: Default::default(),
         }
     }
 
