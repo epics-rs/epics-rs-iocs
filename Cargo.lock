@@ -24,9 +24,9 @@ dependencies = [
 
 [[package]]
 name = "ad-core-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ba7ba6e064a57116d9a4a7aad115cd6ba6514fe146549218a9b625905a01b2f"
+checksum = "eec5ffd58af250d655b1d4d2f681ac1ef0df0691a6a1dd2ed7f793a41943c7b0"
 dependencies = [
  "asyn-rs",
  "bytemuck",
@@ -105,9 +105,9 @@ dependencies = [
 
 [[package]]
 name = "ad-plugins-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e2cdef7c8d54e54f1a6a04aa70421b562be96a66e2797b255e8547e0309427f"
+checksum = "5861cc6e6197843b72b2504d696d9289e313719e9de78ac7ab2cdd09485a4bdc"
 dependencies = [
  "ad-core-rs",
  "asyn-rs",
@@ -454,9 +454,9 @@ dependencies = [
 
 [[package]]
 name = "asyn-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2de1523f9604a9cef2e857fed19273547d47e8b0bfddc7e19d4db7b04f95d9c9"
+checksum = "21e4228ed3d6d9964d28d5a85c045e77783862c79513716b2ce9a969673e26f9"
 dependencies = [
  "bitflags 2.11.1",
  "chrono",
@@ -465,8 +465,6 @@ dependencies = [
  "epics-seq-rs",
  "libc",
  "parking_lot",
- "serde",
- "serde_json",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -816,7 +814,7 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 [[package]]
 name = "cfloat-gate"
 version = "0.0.0"
-source = "git+https://github.com/epics-rs/epics-rs?rev=5709ce463240045e9040869365a4de11a4597301#5709ce463240045e9040869365a4de11a4597301"
+source = "git+https://github.com/epics-rs/epics-rs?rev=3c098711d5a2558df38b4dd162de548cb22478cf#3c098711d5a2558df38b4dd162de548cb22478cf"
 dependencies = [
  "source-guard",
 ]
@@ -1360,25 +1358,22 @@ dependencies = [
 
 [[package]]
 name = "epics-base-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74bbe8f554c306eb1bf07da5da56f58a0899fa32d8816ba6cad00d72e1e7b794"
+checksum = "24ead9a061e31fdc46a5a9fb6ca6e27a42c93239319cbb6c55cd3759bc71cd85"
 dependencies = [
  "arc-swap",
  "async-trait",
- "bytes",
  "chrono",
- "clap",
  "epics-libcom-rs",
  "epics-macros-rs",
  "epics-rtems-boot",
- "hostname",
  "libc",
+ "memchr",
  "parking_lot",
  "rustyline",
  "serde_json",
  "smallvec",
- "socket2 0.5.10",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -1387,9 +1382,9 @@ dependencies = [
 
 [[package]]
 name = "epics-bridge-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c34e989d72a6f510fdf868e9bcd56d1c20b92dd8c3b385f6e648e504a7f616e9"
+checksum = "b809b15ef8aa7a596e5c7def2fa0a878ea25c0e3d0b49423c9b4caa32cc79b72"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1412,9 +1407,9 @@ dependencies = [
 
 [[package]]
 name = "epics-ca-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "280c0aaf19675a48a292adc26285a3a586980280c576a0ea93192a5584fbddd1"
+checksum = "953e8404ae6b6558576d44ce41a25b4340ea70468dd1b08d5a022c1d9920a5a1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1437,9 +1432,9 @@ dependencies = [
 
 [[package]]
 name = "epics-libcom-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f12349657d80a9101d8f6899e88a4f26d37a21219acce0fb228cafa65ca25fa"
+checksum = "efa3abcf954b32cd69890584d9f2244328631ee474943bcbd6ce88001745a767"
 dependencies = [
  "chrono",
  "hostname",
@@ -1454,9 +1449,9 @@ dependencies = [
 
 [[package]]
 name = "epics-macros-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "015937bcd8a9d5205f4d7a34f5c7df7e011b3a0b857672818fa45736d8a37433"
+checksum = "33bdb7724c3f56b05e164dcaf53d3c75e32f7f2e3efda984bd04729438602754"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1466,9 +1461,9 @@ dependencies = [
 
 [[package]]
 name = "epics-modbus-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03db7e4d3c67d2ead134e88963715aa0e166d2dae44f24737fa8fe8b15790702"
+checksum = "2bcafbf129d94705167a6408af5dcc9e931759478cb89718abc40fe029b7a557"
 dependencies = [
  "asyn-rs",
  "epics-base-rs",
@@ -1479,9 +1474,9 @@ dependencies = [
 
 [[package]]
 name = "epics-pva-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa013ebbc3c6fcb1e0474634abfd59a06e0cf46f5bc76e20d22e653f4f74a5d"
+checksum = "d7065159895988776ff04fc49a8679f71097a41349df5d6fc15330c453b808ad"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1519,9 +1514,9 @@ dependencies = [
 
 [[package]]
 name = "epics-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9751134f53ea21f10e096140ed8429e7ff2bad9b03baed4e4813e2a3fccb52e6"
+checksum = "e8c1ebda80e5ef11628b23950c8235105133eaa9b2a6d8e33a5a84f4d32c1c64"
 dependencies = [
  "ad-core-rs",
  "ad-plugins-rs",
@@ -1536,9 +1531,9 @@ dependencies = [
 
 [[package]]
 name = "epics-rtems-boot"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357fbcf9d70f849e2f05007c32f86c48403134bf4867802f9f623db5e636831b"
+checksum = "5b404c9e7696faa386489b8d20a06caddfa726ef231539094e4526168a130e79"
 dependencies = [
  "cc",
  "libc",
@@ -1546,9 +1541,9 @@ dependencies = [
 
 [[package]]
 name = "epics-seq-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f5fdd26029f35f9a9b6bcb8bfcf5659b70ee175779b921ec1415d156740d433"
+checksum = "44754ce3d269e69486bc401d1712c121f5d1e5069bd3a5047e75e71e917c2540"
 dependencies = [
  "chrono",
  "epics-base-rs",
@@ -1558,9 +1553,9 @@ dependencies = [
 
 [[package]]
 name = "epics-stream-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66488358d0f0ff5750cd0c7f1dc47469cf0f726e7e08fc25d3ac2a9ac38aa961"
+checksum = "3d2f6d1d41529a54c712c4bf006328bc59be66638a624cd2fddeae8c946d44e1"
 dependencies = [
  "asyn-rs",
  "chrono",
@@ -2601,9 +2596,9 @@ dependencies = [
 
 [[package]]
 name = "mca-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa3b6b78fc0f37a91dcfde443013bb9d25769d5c58caa94352aa6aad0a60b013"
+checksum = "18b6edb99b9dd0a59647d24a88a00c8ab99cc1b4a42cffbe38575748a1a7a6c2"
 dependencies = [
  "chrono",
  "epics-base-rs",
@@ -3005,14 +3000,13 @@ dependencies = [
 
 [[package]]
 name = "motor-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b8b043eacfb488c49c264761520c8265d8649acf48060d38465de5abbdc187c"
+checksum = "d5129312b17f41654cfa5e5ff499dfb2d07dc6f1ff0d54ad596bf1057a8454dc"
 dependencies = [
  "asyn-rs",
  "bitflags 2.11.1",
  "epics-base-rs",
- "epics-ca-rs",
  "epics-libcom-rs",
  "libc",
  "parking_lot",
@@ -4137,9 +4131,9 @@ dependencies = [
 
 [[package]]
 name = "scaler-rs"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "856836864d5773ab3e0a9a0c77948852a21f5f3aa2695946caad3bfa9fc18d3d"
+checksum = "4a618bf3e1c82ef55a395e9a1a13b3fe0f855757776620ba251de7b921aa123f"
 dependencies = [
  "epics-base-rs",
  "tokio",
@@ -4419,8 +4413,8 @@ dependencies = [
 
 [[package]]
 name = "source-guard"
-version = "0.35.0"
-source = "git+https://github.com/epics-rs/epics-rs?rev=5709ce463240045e9040869365a4de11a4597301#5709ce463240045e9040869365a4de11a4597301"
+version = "0.36.0"
+source = "git+https://github.com/epics-rs/epics-rs?rev=3c098711d5a2558df38b4dd162de548cb22478cf#3c098711d5a2558df38b4dd162de548cb22478cf"
 
 [[package]]
 name = "specs-analyser-ioc"
