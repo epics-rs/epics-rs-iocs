@@ -240,7 +240,6 @@ fn decode_image(
     };
     let codec = Codec {
         name: codec_name,
-        compressed_size: payload.len(),
         level: 0,
         shuffle: 0,
         compressor: 0,
@@ -523,7 +522,7 @@ mod tests {
         };
         assert_eq!(payload.len(), blob.len() - bslz4::HEADER_LEN);
         assert_eq!(payload, &blob[bslz4::HEADER_LEN..]);
-        assert_eq!(codec.compressed_size, payload.len());
+        assert_eq!(f.array.compressed_size(), payload.len());
     }
 
     #[test]

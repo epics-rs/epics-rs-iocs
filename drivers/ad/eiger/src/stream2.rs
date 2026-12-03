@@ -1060,7 +1060,6 @@ impl Stream2Api {
                 };
                 let codec = Codec {
                     name,
-                    compressed_size: payload.len(),
                     level: 0,
                     shuffle: 0,
                     compressor: 0,
