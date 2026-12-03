@@ -135,7 +135,7 @@ impl Job {
                 format_args!("{PROCESS} sendBuf too small  command=[{sent}]\n"),
             );
         } else {
-            let _ = port.call(&RequestOp::Flush, user(self.addr, IO_TIMEOUT));
+            let _ = port.call(&mut RequestOp::Flush, user(self.addr, IO_TIMEOUT));
             match octet_write(port, user(self.addr, IO_TIMEOUT), send) {
                 Err(e) => self.trace(
                     TraceMask::ERROR,
@@ -720,7 +720,7 @@ mod tests {
     struct Silent;
 
     impl PortCalls for Silent {
-        fn call(&mut self, op: &RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
+        fn call(&mut self, op: &mut RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
             Ok(match op {
                 RequestOp::OctetRead { .. } => RequestResult::octet_read(
                     epics_rs::asyn::request::OctetRead::new(

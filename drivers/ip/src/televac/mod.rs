@@ -100,7 +100,7 @@ impl CellBody for Job {
         let mut ex = self.exchange.lock().unwrap();
         let user = || AsynUser::new(0).with_addr(ADDR).with_timeout(TIMEOUT);
         let data = ex.send.as_bytes().to_vec();
-        let nwrite = match port.call(&RequestOp::OctetWrite { data }, user()) {
+        let nwrite = match port.call(&mut RequestOp::OctetWrite { data }, user()) {
             Ok(_) => ex.send.len(),
             Err(_) => 0,
         };
@@ -453,8 +453,8 @@ mod tests {
     }
 
     impl PortCalls for Wire {
-        fn call(&mut self, op: &RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
-            self.log.push(match op {
+        fn call(&mut self, op: &mut RequestOp, _user: AsynUser) -> AsynResult<RequestResult> {
+            self.log.push(match &*op {
                 RequestOp::OctetWrite { data } => {
                     format!("write {}", String::from_utf8_lossy(data))
                 }

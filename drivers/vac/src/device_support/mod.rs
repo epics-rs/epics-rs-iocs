@@ -68,7 +68,7 @@ fn octet_read(port: &mut dyn PortCalls, user: AsynUser, size: usize) -> OctetRea
 /// `pasynOctet->write`: the bytes written, or the failure.
 fn octet_write(port: &mut dyn PortCalls, user: AsynUser, data: &[u8]) -> AsynResult<usize> {
     port.call(
-        &RequestOp::OctetWrite {
+        &mut RequestOp::OctetWrite {
             data: data.to_vec(),
         },
         user,

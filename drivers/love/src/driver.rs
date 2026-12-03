@@ -208,10 +208,10 @@ impl Command {
             std::thread::sleep(K_TUNE);
 
             caller_print!(t, FLOW, "drvLove::sendCommand - retries({retry})\n");
-            let write = RequestOp::OctetWrite {
+            let mut write = RequestOp::OctetWrite {
                 data: frame.as_bytes().to_vec(),
             };
-            if let Err(e) = calls.call(&write, self.serial_user()) {
+            if let Err(e) = calls.call(&mut write, self.serial_user()) {
                 caller_print!(
                     t,
                     ERROR,

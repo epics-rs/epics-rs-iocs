@@ -220,7 +220,7 @@ impl LockedOctet<'_> {
     /// `pasynOctet->flush`.
     pub fn flush(&mut self) -> AsynResult<()> {
         self.calls
-            .call(&RequestOp::Flush, octet_user(self.timeout))
+            .call(&mut RequestOp::Flush, octet_user(self.timeout))
             .map(drop)
     }
 }

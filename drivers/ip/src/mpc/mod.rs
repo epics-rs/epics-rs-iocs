@@ -155,9 +155,9 @@ impl Job {
         let command = self.command.number();
         ex.rec_buf.clear();
         let user = || AsynUser::new(0).with_addr(ADDR).with_timeout(TIMEOUT);
-        let _ = port.call(&RequestOp::Flush, user());
+        let _ = port.call(&mut RequestOp::Flush, user());
         let write = port.call(
-            &RequestOp::OctetWrite {
+            &mut RequestOp::OctetWrite {
                 data: ex.send.as_bytes().to_vec(),
             },
             user(),

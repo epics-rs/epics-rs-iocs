@@ -110,7 +110,7 @@ impl CellBody for Job {
         let user = || AsynUser::new(0).with_addr(ADDR).with_timeout(TIMEOUT);
         // C discards the write's status; the read's decides.
         let _ = port.call(
-            &RequestOp::OctetWrite {
+            &mut RequestOp::OctetWrite {
                 data: self.command.clone(),
             },
             user(),
