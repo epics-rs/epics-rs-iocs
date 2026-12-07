@@ -190,15 +190,9 @@ fn wire_value<'a>(variant_name: &str, array: &'a PvField) -> Result<WireValue<'a
 }
 
 fn codec_name_from_str(name: &str) -> Result<CodecName, ConvertError> {
-    match name {
-        "" => Ok(CodecName::None),
-        "jpeg" => Ok(CodecName::JPEG),
-        "zlib" => Ok(CodecName::Zlib),
-        "lz4" => Ok(CodecName::LZ4),
-        "blosc" => Ok(CodecName::Blosc),
-        "bslz4" => Ok(CodecName::BSLZ4),
-        "lz4hdf5" => Ok(CodecName::LZ4HDF5),
-        other => Err(ConvertError::UnrecognizedCodec(other.to_string())),
+    match CodecName::from_name(name) {
+        CodecName::Other(_) => Err(ConvertError::UnrecognizedCodec(name.to_string())),
+        known => Ok(known),
     }
 }
 
@@ -590,6 +584,27 @@ mod tests {
         assert_eq!(codec.level, 0);
         assert_eq!(codec.shuffle, 0);
         assert_eq!(codec.compressor, 0);
+    }
+
+    #[test]
+    fn zstd_codec_names_decode_to_their_codec() {
+        for (name, codec) in [("zstd", CodecName::Zstd), ("bszstd", CodecName::BSZstd)] {
+            let mut nt = base_nt(
+                NdArrayBuffer::UByte(vec![0xAA].into()),
+                vec![WireDimension {
+                    size: 1,
+                    ..Default::default()
+                }],
+            );
+            nt.codec = NdCodec {
+                name: name.into(),
+                parameters: Some(epics_rs::pva::pvdata::VariantValue::scalar(
+                    ScalarValue::Int(1),
+                )),
+            };
+            nt.compressed_size = 1;
+            assert_eq!(decode(&nt).codec.as_ref().unwrap().name, codec);
+        }
     }
 
     #[test]
