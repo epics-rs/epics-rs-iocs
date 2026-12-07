@@ -1320,6 +1320,9 @@ mod tests {
         let mut controller = OmsController::new(io, name, name, "MXA");
         controller.watch_connection().unwrap();
         assert!(controller.port_connected());
+        // Only the explicit connect below may bring the port back; its 10 ms
+        // connect timer would race the assert.
+        port.set_auto_connect(-1, false).unwrap();
         port.disconnect_blocking().unwrap();
         assert!(!controller.port_connected());
         port.connect_blocking().unwrap();
