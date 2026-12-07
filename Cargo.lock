@@ -24,16 +24,16 @@ dependencies = [
 
 [[package]]
 name = "ad-core-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eec5ffd58af250d655b1d4d2f681ac1ef0df0691a6a1dd2ed7f793a41943c7b0"
+checksum = "0a768b4c93a278768365bfea598aeeabc24896d42f38d99e2b2100a07b35d55c"
 dependencies = [
  "asyn-rs",
  "bytemuck",
  "epics-base-rs",
  "epics-ca-rs",
  "epics-libcom-rs",
- "fearless_simd 1.1.0",
+ "fearless_simd",
  "fearless_simd_macros",
  "parking_lot",
  "smallvec",
@@ -105,9 +105,9 @@ dependencies = [
 
 [[package]]
 name = "ad-plugins-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5861cc6e6197843b72b2504d696d9289e313719e9de78ac7ab2cdd09485a4bdc"
+checksum = "cbbf0405641ba35ee1b9a52309aab14555678c7fd3e32f96cb15bd832f7484bb"
 dependencies = [
  "ad-core-rs",
  "asyn-rs",
@@ -116,7 +116,7 @@ dependencies = [
  "epics-ca-rs",
  "epics-libcom-rs",
  "epics-pva-rs",
- "fearless_simd 1.1.0",
+ "fearless_simd",
  "fearless_simd_macros",
  "flate2",
  "image",
@@ -125,7 +125,7 @@ dependencies = [
  "lz4_flex",
  "parking_lot",
  "rayon",
- "rust-hdf5",
+ "rust-hdf5 0.8.4",
  "rustfft",
  "serde",
  "serde_json",
@@ -454,9 +454,9 @@ dependencies = [
 
 [[package]]
 name = "asyn-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21e4228ed3d6d9964d28d5a85c045e77783862c79513716b2ce9a969673e26f9"
+checksum = "542566f594aa9fa83b2a669a682b8989dc2d35927f923fabb67eeb6655866162"
 dependencies = [
  "bitflags 2.11.1",
  "chrono",
@@ -814,7 +814,7 @@ checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
 [[package]]
 name = "cfloat-gate"
 version = "0.0.0"
-source = "git+https://github.com/epics-rs/epics-rs?rev=3c098711d5a2558df38b4dd162de548cb22478cf#3c098711d5a2558df38b4dd162de548cb22478cf"
+source = "git+https://github.com/epics-rs/epics-rs?rev=63a8a4fbe578d0f7c640ed0ad842892cc63354ab#63a8a4fbe578d0f7c640ed0ad842892cc63354ab"
 dependencies = [
  "source-guard",
 ]
@@ -1304,7 +1304,7 @@ dependencies = [
  "libc",
  "lz4_flex",
  "parking_lot",
- "rust-hdf5",
+ "rust-hdf5 0.7.16",
  "serde_json",
  "tokio",
  "ureq 3.3.0",
@@ -1358,9 +1358,9 @@ dependencies = [
 
 [[package]]
 name = "epics-base-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24ead9a061e31fdc46a5a9fb6ca6e27a42c93239319cbb6c55cd3759bc71cd85"
+checksum = "4b875aa49ebfdcb945ed90ace11e0c2e90fc6111f0f8e45570e0dd612a6519c6"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1368,6 +1368,8 @@ dependencies = [
  "epics-libcom-rs",
  "epics-macros-rs",
  "epics-rtems-boot",
+ "fearless_simd",
+ "fearless_simd_macros",
  "libc",
  "memchr",
  "parking_lot",
@@ -1382,9 +1384,9 @@ dependencies = [
 
 [[package]]
 name = "epics-bridge-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b809b15ef8aa7a596e5c7def2fa0a878ea25c0e3d0b49423c9b4caa32cc79b72"
+checksum = "e0822731fbb9d078e677655aac069592ce78c002b18786072604e4cd7cf44d0c"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1407,12 +1409,13 @@ dependencies = [
 
 [[package]]
 name = "epics-ca-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "953e8404ae6b6558576d44ce41a25b4340ea70468dd1b08d5a022c1d9920a5a1"
+checksum = "e333ea5445e263b2829e55b25e361282030eed302cd9f83c7932e1bf2ac1a29d"
 dependencies = [
  "arc-swap",
  "async-trait",
+ "bytes",
  "chrono",
  "clap",
  "dashmap",
@@ -1432,9 +1435,9 @@ dependencies = [
 
 [[package]]
 name = "epics-libcom-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efa3abcf954b32cd69890584d9f2244328631ee474943bcbd6ce88001745a767"
+checksum = "9c758b11e83e372a6b07856dab1ff1013fff8dcfafc0ca8ea844b04a926520e6"
 dependencies = [
  "chrono",
  "hostname",
@@ -1449,9 +1452,9 @@ dependencies = [
 
 [[package]]
 name = "epics-macros-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33bdb7724c3f56b05e164dcaf53d3c75e32f7f2e3efda984bd04729438602754"
+checksum = "a3b0f2c7f99ed2555ccee9af32e74c345b6af14088ff9923d20384425112cd26"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1461,9 +1464,9 @@ dependencies = [
 
 [[package]]
 name = "epics-modbus-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bcafbf129d94705167a6408af5dcc9e931759478cb89718abc40fe029b7a557"
+checksum = "6b0e94c468777b79d6ba8e9f29287567f93e4cbf01a00d0cb121b7516cfba3bc"
 dependencies = [
  "asyn-rs",
  "epics-base-rs",
@@ -1474,9 +1477,9 @@ dependencies = [
 
 [[package]]
 name = "epics-pva-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7065159895988776ff04fc49a8679f71097a41349df5d6fc15330c453b808ad"
+checksum = "f34ae468da5213d57c69351930f0d7238b514654c78d955eaf42adff7caebc42"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -1514,9 +1517,9 @@ dependencies = [
 
 [[package]]
 name = "epics-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8c1ebda80e5ef11628b23950c8235105133eaa9b2a6d8e33a5a84f4d32c1c64"
+checksum = "7b75e550f0271c46dcbbb14587a5996bec7889ea85e34cb2f13a4779036f1b97"
 dependencies = [
  "ad-core-rs",
  "ad-plugins-rs",
@@ -1531,9 +1534,9 @@ dependencies = [
 
 [[package]]
 name = "epics-rtems-boot"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b404c9e7696faa386489b8d20a06caddfa726ef231539094e4526168a130e79"
+checksum = "df434a98ec31fc705b7d89ac4925b261aa22fb706e0ea9e6e805af61aae12705"
 dependencies = [
  "cc",
  "libc",
@@ -1541,9 +1544,9 @@ dependencies = [
 
 [[package]]
 name = "epics-seq-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44754ce3d269e69486bc401d1712c121f5d1e5069bd3a5047e75e71e917c2540"
+checksum = "770d4581baaae44c0d52de15508f81c16df7037c02c439785c18a09f27333142"
 dependencies = [
  "chrono",
  "epics-base-rs",
@@ -1553,9 +1556,9 @@ dependencies = [
 
 [[package]]
 name = "epics-stream-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d2f6d1d41529a54c712c4bf006328bc59be66638a624cd2fddeae8c946d44e1"
+checksum = "f4d889fba8ad1cae4082f73930450745ec7497fb4d65e1f7af53d1aa290b6c73"
 dependencies = [
  "asyn-rs",
  "chrono",
@@ -1666,18 +1669,9 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.3.0"
+version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fb2907d1f08b2b316b9223ced5b0e89d87028ba8deae9764741dba8ff7f3903"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
-name = "fearless_simd"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3296eb97d869113eaf148a6bdf01884e90b3828ad7ae2340b0f93362fc158611"
+checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "fearless_simd_macros"
@@ -2596,9 +2590,9 @@ dependencies = [
 
 [[package]]
 name = "mca-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18b6edb99b9dd0a59647d24a88a00c8ab99cc1b4a42cffbe38575748a1a7a6c2"
+checksum = "1ad96c751d1d15a4772c2909653b3e79ff0a6548d9dc73a37e4997d547b398bc"
 dependencies = [
  "chrono",
  "epics-base-rs",
@@ -3000,9 +2994,9 @@ dependencies = [
 
 [[package]]
 name = "motor-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5129312b17f41654cfa5e5ff499dfb2d07dc6f1ff0d54ad596bf1057a8454dc"
+checksum = "927ebc00adfedf166957c7f9bdba0b658384028fdcbb4c34ab447f3d10b9e4cb"
 dependencies = [
  "asyn-rs",
  "bitflags 2.11.1",
@@ -3965,12 +3959,18 @@ name = "rust-hdf5"
 version = "0.7.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf2c37ca635ade111281dabd624ae8f5cacebd9364e89eb9e7d70be612d3dbb1"
+
+[[package]]
+name = "rust-hdf5"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99fbda3a08597b27aa91e5e78d6f71a7eb406263bcee3f9b5521b2a39f9f20f"
 dependencies = [
  "bzip2",
- "fearless_simd 1.1.0",
+ "fearless_simd",
  "fearless_simd_macros",
  "flate2",
- "lz4_flex",
+ "libc",
  "rayon",
  "rust-zstd",
  "snap",
@@ -3979,12 +3979,12 @@ dependencies = [
 
 [[package]]
 name = "rust-zstd"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12ce4d622d648638e5d3d66f7d5657c51ce76b4be9ff94f2f061e55c259748e7"
+checksum = "8ac35f794e71266ca757835db2c3acb9282f08776b0b08c7601ab17dc1d88dde"
 dependencies = [
  "bytemuck",
- "fearless_simd 0.3.0",
+ "fearless_simd",
 ]
 
 [[package]]
@@ -4131,9 +4131,9 @@ dependencies = [
 
 [[package]]
 name = "scaler-rs"
-version = "0.36.0"
+version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a618bf3e1c82ef55a395e9a1a13b3fe0f855757776620ba251de7b921aa123f"
+checksum = "934c660ed4ff73b4e451085f4a1f1b5955322b259c5fbf84b2eb0443a72b0764"
 dependencies = [
  "epics-base-rs",
  "tokio",
@@ -4413,8 +4413,8 @@ dependencies = [
 
 [[package]]
 name = "source-guard"
-version = "0.36.0"
-source = "git+https://github.com/epics-rs/epics-rs?rev=3c098711d5a2558df38b4dd162de548cb22478cf#3c098711d5a2558df38b4dd162de548cb22478cf"
+version = "0.37.0"
+source = "git+https://github.com/epics-rs/epics-rs?rev=63a8a4fbe578d0f7c640ed0ad842892cc63354ab#63a8a4fbe578d0f7c640ed0ad842892cc63354ab"
 
 [[package]]
 name = "specs-analyser-ioc"
