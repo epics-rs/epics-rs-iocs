@@ -182,6 +182,10 @@ mod tests {
         let love = rt.port_handle().clone();
         let _follow = follow_serial_port(&serial, 0, &love);
         assert!(love.is_connected_blocking(-1).unwrap());
+        // Only the explicit connects below may bring either port back; their
+        // 10 ms connect timers would race the asserts.
+        serial.set_auto_connect(-1, false).unwrap();
+        love.set_auto_connect(-1, false).unwrap();
 
         serial.disconnect_blocking().unwrap();
         assert!(!love.is_connected_blocking(-1).unwrap());
