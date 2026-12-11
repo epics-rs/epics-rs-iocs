@@ -6,16 +6,17 @@
 Cargo workspace of [epics-rs](https://github.com/epics-rs/epics-rs) based
 IOC applications — Rust ports of the EPICS device-driver modules. Each
 device driver is an independent library crate under `drivers/`, and each
-IOC binary lives under `iocs/`. The workspace currently holds **68 driver
-crates** and **83 IOC crates**, all consuming a single pinned epics-rs
-version (**0.35.0**) declared once in the root `Cargo.toml`.
+IOC binary lives under `iocs/`. The workspace currently holds **69 driver
+crates** and **84 IOC crates**, all consuming a single pinned epics-rs
+version (**0.37.0**) declared once in the root `Cargo.toml`.
 
 > **Platform**: Linux is the primary, fully-supported target — every
 > crate builds and is tested there. CI additionally builds and tests the
 > workspace on macOS and Windows (arm64 + x86_64), **excluding** the
 > vendor-SDK crates whose C libraries are Linux-oriented: the measComp
-> family (`uldaq-sys`, `meascomp`, `usb-2408`, `usb-ctr`, and their IOCs)
-> and the RealSense `d435i` driver/IOC. POSIX-only behaviour degrades
+> family (`uldaq-sys`, `meascomp`, `usb-2408`, `usb-ctr`, and their IOCs),
+> the RealSense `d435i` driver/IOC and the Andor SDK3 `ad-andor3` driver
+> and `andor3-ioc`. POSIX-only behaviour degrades
 > gracefully off Linux — e.g. the Eiger file-writer's file-permission
 > bits are a no-op on Windows.
 
@@ -44,7 +45,7 @@ same layout under `iocs/`.
 
 ```
 epics-rs-iocs/
-├── Cargo.toml                  # Workspace root — pins epics-rs 0.35.0 for all crates
+├── Cargo.toml                  # Workspace root — pins epics-rs 0.37.0 for all crates
 ├── drivers/
 │   ├── motor/                  # 27 motor-controller drivers + shared `common` crate
 │   │                           #   acs, acsmotion, acstech80, aerotech, amci, attocube,
@@ -52,8 +53,8 @@ epics-rs-iocs/
 │   │                           #   micronix, motorsim, newport, npoint, oms-asyn, oriel,
 │   │                           #   parker, phytron, pi, pi-gcs2, pijena, pmac, smaract,
 │   │                           #   smartmotor, thorlabs   (all bind the standard motor record)
-│   ├── ad/                     # 19 areaDetector drivers
-│   │                           #   bruker, csimdetector, eiger, genicam, mar345, marccd,
+│   ├── ad/                     # 20 areaDetector drivers
+│   │                           #   andor3, bruker, csimdetector, eiger, genicam, mar345, marccd,
 │   │                           #   merlin, mythen, photonii, pilatus, pixirad, psl,
 │   │                           #   pva-driver, pylon, simdetector, specs-analyser,
 │   │                           #   std-arrays-driver, timepix3, url
@@ -118,6 +119,23 @@ installed:
   the build script warns and emits no link flags — but building the test or
   IOC binary then fails at link. `ad-genicam`, the base driver it plugs
   into, is pure Rust and needs nothing.
+- **ad-andor3 / andor3-ioc** need the Andor SDK3 (`libatcore`) under
+  `ANDOR_SDK3_ROOT` (default `/usr/local`, where Andor's `install_andor`
+  puts `lib/`). Without it the build script warns and the test and IOC
+  binaries fail at link. Andor's installer always installs
+  `libatdevsimcam`, whose two simulated cameras (`SIMCAM CMOS`, serials
+  `SFT-1000` and `SFT-1001`) the SDK lists after any real one. `CAMERA` in
+  `st.cmd` defaults to `auto`, which opens the only camera attached that
+  is not a simulator. A camera another port of this IOC holds is passed
+  over, so once one port has opened a camera by its serial, a second
+  port's `auto` opens the remaining one. With none, with more than one, or
+  with a device it cannot identify (one that does not open, held by
+  another process, or whose serial number does not read or is empty, or
+  whose model does not read), `andor3Config` fails and names every device
+  it saw. Set `CAMERA` to a serial number then, or to pin the IOC to one
+  camera. An index also selects a camera, but with no camera attached an
+  index can select a simulator. `CAMERA=SFT-1000` in the environment runs
+  the IOC on the first simulator, which the tests also open.
 
 On a machine without the SDKs, scope checks to the crates you touched,
 e.g. `cargo clippy -p motor-newport -p xps-ioc --all-targets -- -D warnings`.
@@ -230,6 +248,50 @@ has no `motor-common` dependency line, while all other 26 vendor `Cargo.toml` fi
 ---
 
 ## AreaDetector drivers (part 1)
+
+### andor3 — `drivers/ad/andor3`, `iocs/ad/andor3-ioc`
+
+Andor sCMOS cameras (Zyla, Neo, iStar) through the Andor SDK3, called
+directly through hand-declared bindings to `atcore`.
+
+- **Ports from:** `ADAndor3` master 8d250fd (`andor3App/src/andor3.cpp`) —
+  https://github.com/areaDetector/ADAndor3
+- **Needs:** the Andor SDK3 — see
+  [Vendor SDKs](#vendor-sdks-and-workspace-wide-checks).
+- **Platform:** Linux only. The build script looks for the SDK's Linux
+  layout, `lib/libatcore.so` under `ANDOR_SDK3_ROOT`; the Windows SDK's
+  layout is not supported.
+- **Build/run:** `cargo run -p andor3-ioc --release -- iocs/ad/andor3-ioc/st.cmd`
+- **iocsh:** `andor3Config(portName, cameraSerial, maxBuffers, maxMemory,
+  priority, stackSize, maxFrames)`, where `cameraSerial` is a serial
+  number, a zero-based camera index or `auto` (not in C: the only camera
+  that is not a simulator) and `maxFrames` is the number of SDK
+  frame buffers (0 for 10). `maxBuffers`, `priority` and `stackSize` are
+  accepted and unused.
+- **Records:** `db/andor3.template` and `db/andor3_settings.req` are
+  upstream's, unchanged.
+- **No camera, no IOC** (not in C): the IOC runs only with its camera, so
+  its absence shows as the PVs disconnecting. During boot `andor3Config`
+  exits the IOC with status 1 when it fails: an argument missing, the port
+  name taken, the camera not opening. After `iocInit` (at the prompt or in
+  a script) it prints the error and returns instead, leaving the IOC and
+  its other ports running and no camera, library hold or port name held.
+  The camera is gone when `CameraPresent` reports it so, or when any SDK
+  call the driver makes, a parameter write on an idle IOC as much as a
+  frame wait, fails with `AT_ERR_CONNECTION`, or with `AT_ERR_COMM` while
+  `CameraPresent` then reads false or fails with `AT_ERR_CONNECTION`. That
+  ends the acquisition, sets DetectorState Error with the reason, and
+  exits the IOC with status 1 through `epicsExit`, so the driver's tasks
+  are joined and the camera closed first. In an exit already under way
+  (`exit`, SIGTERM), a loss met once andor3's exit callback has run closes
+  the camera and starts no second exit; one met earlier in the exit, while
+  `iocShutdown` and the plugin ports' callbacks run, can still end the IOC
+  with status 1.
+- `tests/simcam.rs` runs the driver against the SDK's simulated camera
+  (`SIMCAM CMOS`, serial `SFT-1000`), so it needs the SDK like the IOC
+  binary does.
+
+---
 
 ### bruker — Bruker BIS detector
 
