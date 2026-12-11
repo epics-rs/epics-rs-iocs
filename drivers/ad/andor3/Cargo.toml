@@ -1,0 +1,17 @@
+[package]
+name = "ad-andor3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+# The Andor SDK3 core library is linked once; `links` keeps cargo from letting
+# a second crate link it.
+links = "atcore"
+
+[dependencies]
+asyn-rs = { workspace = true }
+ad-core-rs = { workspace = true }
+epics-libcom-rs = { workspace = true }
+parking_lot = "0.12"
+
+[dev-dependencies]
+epics-rs = { workspace = true, features = ["asyn", "ad"] }

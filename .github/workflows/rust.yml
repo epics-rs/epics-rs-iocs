@@ -26,6 +26,7 @@ env:
   #   * librealsense2 (Intel RealSense SDK): d435i and its IOC binary.
   #   * pylon (Basler pylon camera SDK): ad-pylon and its IOC binary. The
   #     GenICam half is pure Rust, so ad-genicam stays in.
+  #   * Andor SDK3 (libatcore): ad-andor3 and its IOC binary.
   # `--exclude` takes package names (not paths).
   LINK_EXCLUDES: >-
     --exclude uldaq-sys --exclude meascomp
@@ -33,10 +34,11 @@ env:
     --exclude usb-2408-ioc --exclude usb-ctr-ioc
     --exclude d435i --exclude d435i-ioc
     --exclude ad-pylon --exclude ad-pylon-ioc
-  # clippy/check never invokes the linker, so the uldaq and pylon crates
-  # lint fine: their build scripts degrade gracefully (they emit link flags
-  # for a link that never happens, or warn and emit nothing). Only
-  # realsense-sys's build script hard-fails without librealsense2
+    --exclude ad-andor3 --exclude andor3-ioc
+  # clippy/check never invokes the linker, so the uldaq, pylon and andor3
+  # crates lint fine: their build scripts degrade gracefully (they emit
+  # link flags for a link that never happens, or warn and emit nothing).
+  # Only realsense-sys's build script hard-fails without librealsense2
   # (pkg-config probe panics), so just the d435i pair is dropped from the
   # lint gate.
   CLIPPY_EXCLUDES: >-

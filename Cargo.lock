@@ -23,6 +23,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ad-andor3"
+version = "0.1.0"
+dependencies = [
+ "ad-core-rs",
+ "asyn-rs",
+ "epics-libcom-rs",
+ "epics-rs",
+ "parking_lot",
+]
+
+[[package]]
 name = "ad-core-rs"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -337,6 +348,17 @@ dependencies = [
  "ioc-conventions",
  "motor-amci",
  "motor-common",
+]
+
+[[package]]
+name = "andor3-ioc"
+version = "0.1.0"
+dependencies = [
+ "ad-andor3",
+ "ad-core-rs",
+ "ad-plugins-rs",
+ "epics-rs",
+ "tokio",
 ]
 
 [[package]]
