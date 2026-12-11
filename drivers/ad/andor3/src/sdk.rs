@@ -3,6 +3,7 @@
 
 use std::alloc::Layout;
 use std::mem::ManuallyDrop;
+use std::ops::Range;
 use std::os::raw::{c_int, c_void};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -371,16 +372,27 @@ impl Registration {
     }
 }
 
+/// Devices whose AT_Open fails, and how.
 #[cfg(test)]
-pub static OPEN_REFUSED: Mutex<Option<AtError>> = Mutex::new(None);
+pub static OPEN_REFUSED: Mutex<Vec<(i64, AtError)>> = Mutex::new(Vec::new());
 #[cfg(test)]
 pub static QUEUE_REFUSED: Mutex<Option<AtError>> = Mutex::new(None);
+/// A feature whose callback registration fails, and how.
 #[cfg(test)]
-pub static SERIAL_REFUSED: Mutex<Option<AtError>> = Mutex::new(None);
+pub static REGISTER_REFUSED: Mutex<Option<(&'static str, AtError)>> = Mutex::new(None);
+/// What every SerialNumber read returns instead of the device's own.
+#[cfg(test)]
+pub static SERIAL_READ: Mutex<Option<AtResult<&'static str>>> = Mutex::new(None);
+/// Simulators, by serial number, that `auto` takes for real cameras.
+#[cfg(test)]
+pub static TAKEN_AS_REAL: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+/// A device, by serial number, whose CameraModel read fails, and how.
+#[cfg(test)]
+pub static MODEL_REFUSED: Mutex<Option<(&'static str, AtError)>> = Mutex::new(None);
 
 fn at_open(index: i64) -> AtResult<Handle> {
     #[cfg(test)]
-    if let Some(e) = *OPEN_REFUSED.lock() {
+    if let Some(&(_, e)) = OPEN_REFUSED.lock().iter().find(|&&(i, _)| i == index) {
         return Err(e);
     }
     let mut h: AT_H = -1;
@@ -400,12 +412,157 @@ fn at_close(h: Handle) {
 /// The device indices of this process's open cameras.
 static HELD: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
+/// The camera serial that opens the only device not a simulator.
+const AUTO: &str = "auto";
+
+/// The CameraModel of the SDK's two simulators, which it lists after any
+/// real camera (SDK manual, 1.6.2, the listdevices example's output).
+const SIMULATOR_MODEL: &str = "SIMCAM CMOS";
+
 fn serial_number(h: Handle) -> AtResult<String> {
     #[cfg(test)]
-    if let Some(e) = *SERIAL_REFUSED.lock() {
-        return Err(e);
+    if let Some(read) = *SERIAL_READ.lock() {
+        return read.map(str::to_owned);
     }
     h.get_string("SerialNumber")
+}
+
+/// Device `i` opened and its serial number read, or why not; one that
+/// reports an empty serial number is not identified.
+fn identify(i: i64) -> Result<(Handle, String), String> {
+    let h = at_open(i).map_err(|e| format!("AT_Open: {e}"))?;
+    // C compares an uninitialized buffer when this read fails.
+    let why = match serial_number(h) {
+        Ok(found) if !found.is_empty() => return Ok((h, found)),
+        Ok(_) => "SerialNumber empty".to_string(),
+        Err(e) => format!("SerialNumber: {e}"),
+    };
+    at_close(h);
+    Err(why)
+}
+
+/// Whether an identified device is one of the SDK's simulators, or why that
+/// cannot be told.
+fn simulated(h: Handle) -> Result<bool, String> {
+    let model = h
+        .get_string("CameraModel")
+        .map_err(|e| format!("CameraModel: {e}"))?;
+    Ok(model == SIMULATOR_MODEL)
+}
+
+/// `simulated` under the test hooks for the device that reported `serial`.
+#[cfg(test)]
+fn simulated_in_test(h: Handle, serial: &str) -> Result<bool, String> {
+    if let Some((refused, e)) = *MODEL_REFUSED.lock()
+        && refused == serial
+    {
+        return Err(format!("CameraModel: {e}"));
+    }
+    Ok(simulated(h)? && !TAKEN_AS_REAL.lock().contains(&serial))
+}
+
+fn with_reasons(what: String, reasons: &[String]) -> String {
+    if reasons.is_empty() {
+        what
+    } else {
+        format!("{what} ({})", reasons.join("; "))
+    }
+}
+
+/// A device the search opened, and the serial number it reported.
+struct Device {
+    index: i64,
+    handle: Handle,
+    serial: String,
+}
+
+/// The device whose serial number is `serial`, or whose index is `serial`,
+/// of those `identify` identifies.
+fn by_serial(serial: &str, devices: Range<i64>, held: &[i64]) -> Result<Device, String> {
+    let mut reasons = Vec::new();
+    for i in devices {
+        if held.contains(&i) {
+            reasons.push(format!("device {i}: open in this IOC"));
+            continue;
+        }
+        match identify(i) {
+            Ok((h, found)) if found == serial || serial == i.to_string() => {
+                return Ok(Device {
+                    index: i,
+                    handle: h,
+                    serial: found,
+                });
+            }
+            Ok((h, _)) => at_close(h),
+            Err(e) => reasons.push(format!("device {i}: {e}")),
+        }
+    }
+    // C returns the last AT_Close status here, AT_SUCCESS, and goes on with
+    // the closed handle as if connected.
+    Err(with_reasons(format!("camera {serial} not found"), &reasons))
+}
+
+/// `auto`: the only device that is not a simulator, picked only when every
+/// device not held here is identified, since one that is not may be a
+/// camera too.
+fn only_real(devices: Range<i64>, held: &[i64]) -> Result<Device, String> {
+    let mut reasons = Vec::new();
+    let mut unidentified = false;
+    let mut real = Vec::new();
+    for i in devices {
+        if held.contains(&i) {
+            reasons.push(format!("device {i}: open in this IOC"));
+            continue;
+        }
+        let met = identify(i).and_then(|(h, found)| {
+            #[cfg(not(test))]
+            let told = simulated(h);
+            #[cfg(test)]
+            let told = simulated_in_test(h, &found);
+            match told {
+                Ok(simulated) => Ok((h, found, simulated)),
+                Err(e) => {
+                    at_close(h);
+                    Err(e)
+                }
+            }
+        });
+        match met {
+            Ok((h, found, true)) => {
+                reasons.push(format!("device {i}: simulator {found} skipped"));
+                at_close(h);
+            }
+            Ok((h, found, false)) => {
+                reasons.push(format!("device {i}: camera {found}"));
+                real.push(Device {
+                    index: i,
+                    handle: h,
+                    serial: found,
+                });
+            }
+            Err(e) => {
+                unidentified = true;
+                reasons.push(format!("device {i}: {e}"));
+            }
+        }
+    }
+    if !unidentified && real.len() <= 1 {
+        return real
+            .pop()
+            .ok_or_else(|| with_reasons("no camera found".to_string(), &reasons));
+    }
+    for device in &real {
+        at_close(device.handle);
+    }
+    let what = if unidentified {
+        "not every device identified".to_string()
+    } else {
+        format!("{} cameras found", real.len())
+    };
+    Err(format!(
+        "{what} ({}); choose one by its serial (andor3Config cameraSerial; CAMERA in st.cmd)",
+        reasons.join("; ")
+    ))
 }
 
 /// An open camera. Only `close` frees its buffers, undoes its callback
@@ -415,6 +572,7 @@ pub struct Camera {
     library: Library,
     index: i64,
     handle: Handle,
+    serial: String,
     registrations: Vec<Registration>,
     /// The frame buffers acquisitions queue on this camera, built from its
     /// handle.
@@ -423,17 +581,23 @@ pub struct Camera {
 
 impl Camera {
     /// C `connectCamera`: the device whose serial number is `serial`, or
-    /// whose index is `serial` when it reports a serial number at all. When
-    /// none is, the SDK errors met on the way say why: the camera may be
-    /// there but not open, held by another process. The hold is released
-    /// when none is.
+    /// whose index is `serial` when it reports a serial number at all; with
+    /// `auto` (not in C), the only device that is not a simulator. When none
+    /// is, the SDK errors met on the way say why: the camera may be there
+    /// but not open, held by another process. The hold is released when
+    /// none is.
     pub fn open(library: Library, serial: &str, q: &NotWaiting) -> Result<Camera, String> {
         let found = Self::find(&library, serial);
         match found {
-            Ok((index, handle)) => Ok(Camera {
+            Ok(Device {
+                index,
+                handle,
+                serial,
+            }) => Ok(Camera {
                 library,
                 index,
                 handle,
+                serial,
                 registrations: Vec::new(),
                 buffers: None,
             }),
@@ -444,54 +608,38 @@ impl Camera {
         }
     }
 
-    /// The device found, held in `HELD` from here on.
-    fn find(library: &Library, serial: &str) -> Result<(i64, Handle), String> {
+    /// The device found, held in `HELD` from here on. A device held here is
+    /// passed over: C opens, reads and closes every device in turn, one
+    /// another port of this process holds too, which the SDK then never
+    /// fills.
+    fn find(library: &Library, serial: &str) -> Result<Device, String> {
         let count = library
             .device_count()
             .map_err(|e| format!("unable to get device count ({e})"))?;
         // Held through the search, so two opens never take one device.
         let mut held = HELD.lock();
-        let mut errors = Vec::new();
-        for i in 0..count {
-            // C opens, reads and closes every device in turn, one another
-            // port of this process holds too, which the SDK then never fills.
-            if held.contains(&i) {
-                errors.push(format!("device {i}: open in this IOC"));
-                continue;
-            }
-            let h = match at_open(i) {
-                Ok(h) => h,
-                Err(e) => {
-                    errors.push(format!("device {i}: AT_Open: {e}"));
-                    continue;
-                }
-            };
-            // C compares an uninitialized buffer when this read fails.
-            let found = match serial_number(h) {
-                Ok(found) => found,
-                Err(e) => {
-                    errors.push(format!("device {i}: SerialNumber: {e}"));
-                    at_close(h);
-                    continue;
-                }
-            };
-            if found == serial || (serial == i.to_string() && !found.is_empty()) {
-                held.push(i);
-                return Ok((i, h));
-            }
-            at_close(h);
-        }
-        // C returns the last AT_Close status here, AT_SUCCESS, and goes on
-        // with the closed handle as if connected.
-        if errors.is_empty() {
-            Err(format!("camera {serial} not found"))
+        #[cfg(not(test))]
+        let devices = 0..count;
+        // Unit tests search only the simulators, the last two devices, so a
+        // camera attached to the host, free or held, changes nothing.
+        #[cfg(test)]
+        let devices = (count - 2).max(0)..count;
+        let found = if serial == AUTO {
+            only_real(devices, &held)
         } else {
-            Err(format!("camera {serial} not found ({})", errors.join("; ")))
-        }
+            by_serial(serial, devices, &held)
+        }?;
+        held.push(found.index);
+        Ok(found)
     }
 
     pub fn handle(&self) -> Handle {
         self.handle
+    }
+
+    /// The serial number the camera reported when it was found.
+    pub fn serial(&self) -> &str {
+        &self.serial
     }
 
     pub fn buffers(&self) -> Option<&BufferSet> {
@@ -555,6 +703,12 @@ impl Camera {
             )
         };
         self.registrations.push(registration);
+        #[cfg(test)]
+        if let Some((refused, e)) = *REGISTER_REFUSED.lock()
+            && refused == name
+        {
+            return Err(e);
+        }
         check(status)
     }
 
@@ -662,6 +816,9 @@ pub struct Faults {
     pub exit_released: AtomicBool,
     /// The exit callbacks have run.
     pub exited: AtomicBool,
+    /// The error lines the driver traced on its port; a failed write's line
+    /// goes through the request's asyn user and is not here.
+    pub traced: Mutex<Vec<String>>,
 }
 
 impl Seam {
@@ -861,7 +1018,9 @@ mod tests {
     fn a_camera_that_does_not_open_is_reported_with_the_sdk_error() {
         // The simulators are the last two devices, after any real camera.
         let count = device_count();
-        *OPEN_REFUSED.lock() = Some(AtError(38));
+        OPEN_REFUSED
+            .lock()
+            .extend([(count - 2, AtError(38)), (count - 1, AtError(38))]);
         let error = open("VSC-12345").err().unwrap();
         assert!(error.starts_with("camera VSC-12345 not found ("), "{error}");
         for i in [count - 2, count - 1] {
@@ -873,7 +1032,7 @@ mod tests {
     #[test]
     fn a_camera_whose_serial_number_is_unread_is_reported_with_the_sdk_error() {
         let count = device_count();
-        *SERIAL_REFUSED.lock() = Some(AtError(18));
+        *SERIAL_READ.lock() = Some(Err(AtError(18)));
         SDK_CALLS.lock().clear();
         let error = open("VSC-12345").err().unwrap();
         assert!(error.starts_with("camera VSC-12345 not found ("), "{error}");
@@ -899,11 +1058,172 @@ mod tests {
         SDK_CALLS.lock().clear();
         let camera = open(&last.to_string()).unwrap();
         assert_eq!(
-            camera.handle().get_string("SerialNumber").unwrap(),
+            camera.serial(),
             "SFT-1001",
             "the second simulator, the last device"
         );
         assert_eq!(devices_left_open(), 1, "the devices passed over closed");
+    }
+
+    #[test]
+    fn an_empty_serial_matches_no_device_that_reports_none() {
+        let count = device_count();
+        *SERIAL_READ.lock() = Some(Ok(""));
+        SDK_CALLS.lock().clear();
+        assert_eq!(
+            open("").err().unwrap(),
+            format!(
+                "camera  not found (device {}: SerialNumber empty; device {}: SerialNumber empty)",
+                count - 2,
+                count - 1
+            )
+        );
+        assert_eq!(devices_left_open(), 0);
+        assert!(HELD.lock().is_empty());
+        assert!(library_finalised());
+    }
+
+    #[test]
+    fn an_index_matches_no_device_that_reports_no_serial() {
+        let last = device_count() - 1;
+        *SERIAL_READ.lock() = Some(Ok(""));
+        SDK_CALLS.lock().clear();
+        let error = open(&last.to_string()).err().unwrap();
+        assert!(
+            error.starts_with(&format!("camera {last} not found (")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("device {last}: SerialNumber empty")),
+            "{error}"
+        );
+        assert_eq!(devices_left_open(), 0);
+        assert!(HELD.lock().is_empty());
+        assert!(library_finalised());
+    }
+
+    #[test]
+    fn auto_refuses_while_a_device_reports_no_serial() {
+        let count = device_count();
+        *SERIAL_READ.lock() = Some(Ok(""));
+        SDK_CALLS.lock().clear();
+        let error = open(AUTO).err().unwrap();
+        assert!(
+            error.starts_with("not every device identified ("),
+            "{error}"
+        );
+        for i in [count - 2, count - 1] {
+            let entry = format!("device {i}: SerialNumber empty");
+            assert!(error.contains(&entry), "{error}");
+        }
+        assert_eq!(devices_left_open(), 0);
+        assert!(library_finalised());
+    }
+
+    #[test]
+    fn auto_passes_over_the_simulators_and_finds_no_camera() {
+        let count = device_count();
+        SDK_CALLS.lock().clear();
+        let error = open(AUTO).err().unwrap();
+        assert!(error.starts_with("no camera found ("), "{error}");
+        for (i, serial) in [(count - 2, "SFT-1000"), (count - 1, "SFT-1001")] {
+            let entry = format!("device {i}: simulator {serial} skipped");
+            assert!(error.contains(&entry), "{error}");
+        }
+        assert_eq!(devices_left_open(), 0);
+        assert!(HELD.lock().is_empty());
+        assert!(library_finalised());
+    }
+
+    #[test]
+    fn auto_opens_the_only_real_camera() {
+        let last = device_count() - 1;
+        TAKEN_AS_REAL.lock().push("SFT-1001");
+        SDK_CALLS.lock().clear();
+        let camera = open(AUTO).unwrap();
+        assert_eq!(camera.serial(), "SFT-1001");
+        assert_eq!(devices_left_open(), 1, "the simulator passed over closed");
+        assert_eq!(*HELD.lock(), [last]);
+        camera.close(&NotWaiting::alone());
+    }
+
+    #[test]
+    fn auto_with_two_real_cameras_opens_neither() {
+        let count = device_count();
+        TAKEN_AS_REAL.lock().extend(["SFT-1000", "SFT-1001"]);
+        SDK_CALLS.lock().clear();
+        let error = open(AUTO).err().unwrap();
+        assert_eq!(
+            error,
+            format!(
+                "2 cameras found (device {}: camera SFT-1000; device {}: camera SFT-1001); \
+                 choose one by its serial (andor3Config cameraSerial; CAMERA in st.cmd)",
+                count - 2,
+                count - 1
+            )
+        );
+        assert_eq!(devices_left_open(), 0);
+        assert!(HELD.lock().is_empty());
+        assert!(library_finalised());
+    }
+
+    #[test]
+    fn auto_passes_over_a_camera_this_ioc_holds() {
+        let count = device_count();
+        TAKEN_AS_REAL.lock().push("SFT-1001");
+        let held = open("SFT-1001").unwrap();
+        SDK_CALLS.lock().clear();
+        let error = open(AUTO).err().unwrap();
+        assert_eq!(
+            error,
+            format!(
+                "no camera found (device {}: simulator SFT-1000 skipped; device {}: open in this IOC)",
+                count - 2,
+                count - 1
+            )
+        );
+        let opens = SDK_CALLS
+            .lock()
+            .iter()
+            .filter(|(c, _)| *c == "AT_Open")
+            .count();
+        assert_eq!(opens, 1, "the held camera not opened again");
+        assert_eq!(devices_left_open(), 0);
+        held.close(&NotWaiting::alone());
+    }
+
+    /// The first simulator unidentified as `reason`, the second taken for
+    /// a real camera: auto refuses and closes both.
+    fn assert_auto_refuses_with_one_unidentified(reason: &str) {
+        let count = device_count();
+        TAKEN_AS_REAL.lock().push("SFT-1001");
+        SDK_CALLS.lock().clear();
+        let error = open(AUTO).err().unwrap();
+        assert_eq!(
+            error,
+            format!(
+                "not every device identified (device {}: {reason}; device {}: camera SFT-1001); \
+                 choose one by its serial (andor3Config cameraSerial; CAMERA in st.cmd)",
+                count - 2,
+                count - 1
+            )
+        );
+        assert_eq!(devices_left_open(), 0);
+        assert!(HELD.lock().is_empty());
+        assert!(library_finalised());
+    }
+
+    #[test]
+    fn auto_refuses_while_a_device_fails_its_model_read() {
+        *MODEL_REFUSED.lock() = Some(("SFT-1000", AtError(2)));
+        assert_auto_refuses_with_one_unidentified("CameraModel: AT_ERR_NOTIMPLEMENTED (2)");
+    }
+
+    #[test]
+    fn auto_refuses_while_a_device_fails_to_open() {
+        let first = device_count() - 2;
+        OPEN_REFUSED.lock().push((first, AtError(38)));
+        assert_auto_refuses_with_one_unidentified("AT_Open: AT_ERR_DEVICEINUSE (38)");
     }
 
     #[test]
@@ -955,6 +1275,31 @@ mod tests {
         unsafe { ffi::AT_Close(camera.handle.0) };
         camera.close(&NotWaiting::alone());
         assert!(context.upgrade().is_some(), "leaked");
+    }
+
+    #[test]
+    fn a_refused_registration_is_unregistered_at_close_too() {
+        let mut camera = open(SIMCAM).unwrap();
+        let (wake, _woken) = rt::command_channel(1);
+        let signals = Arc::new(FeatureSignals {
+            changed: AtomicU64::new(0),
+            wake,
+        });
+        *REGISTER_REFUSED.lock() = Some(("ExposureTime", AtError(2)));
+        assert_eq!(
+            camera.register("ExposureTime", &signals, 1),
+            Err(AtError(2))
+        );
+        let context = Arc::downgrade(&camera.registrations[0].context);
+        SDK_CALLS.lock().clear();
+        camera.close(&NotWaiting::alone());
+        let unregistered = SDK_CALLS
+            .lock()
+            .iter()
+            .filter(|&&(c, _)| c == "AT_UnregisterFeatureCallback")
+            .count();
+        assert_eq!(unregistered, 1);
+        assert!(context.upgrade().is_none(), "freed once unregistered");
     }
 
     #[test]

@@ -79,6 +79,67 @@ fn a_failed_andor3config_during_boot_exits_the_ioc() {
     );
 }
 
+#[test]
+fn an_empty_camera_serial_during_boot_is_refused_as_missing() {
+    let (child, st) = ioc(
+        "boot-empty",
+        "andor3Config(\"A1\", \"\", 0, 0, 0, 0, 4)\niocInit()\n",
+    );
+    let (status, _, stderr) = finish(child, st);
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("andor3Config: cameraSerial required; exiting"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_empty_port_name_during_boot_is_refused_as_missing() {
+    let (child, st) = ioc(
+        "boot-empty-port",
+        "andor3Config(\"\", \"SFT-1000\", 0, 0, 0, 0, 4)\niocInit()\n",
+    );
+    let (status, _, stderr) = finish(child, st);
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("andor3Config: portName required; exiting"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn empty_andor3config_arguments_after_iocinit_leave_the_ioc_running() {
+    let (mut child, st) = ioc(
+        "prompt-empty",
+        "andor3Config(\"A1\", \"SFT-1000\", 0, 0, 0, 0, 4)\niocInit()\n",
+    );
+    let stdin = child.stdin.as_mut().unwrap();
+    // The A2 that follows shows the empty portName left SFT-1001 free.
+    for line in [
+        "andor3Config(\"\", \"SFT-1001\", 0, 0, 0, 0, 4)",
+        "andor3Config(\"A2\", \"\", 0, 0, 0, 0, 4)",
+        "andor3Config(\"A2\", \"SFT-1001\", 0, 0, 0, 0, 4)",
+        "asynReport 1 A2",
+        "exit",
+    ] {
+        writeln!(stdin, "{line}").unwrap();
+    }
+    let (status, stdout, stderr) = finish(child, st);
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let failed: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("andor3Config: "))
+        .collect();
+    assert_eq!(failed.len(), 2, "{stderr}");
+    assert!(failed[0].contains("portName required"), "{stderr}");
+    assert!(failed[1].contains("cameraSerial required"), "{stderr}");
+    assert!(!stderr.contains("exiting"), "{stderr}");
+    assert!(
+        stdout.contains("SerialNumber: type=String, value=SFT-1001"),
+        "{stdout}"
+    );
+}
+
 /// asyn's own line, the one print of a port name taken.
 fn taken(name: &str, stdout: &str, stderr: &str) -> usize {
     let line = format!("Can't register port: {name}");

@@ -82,8 +82,11 @@ impl From<String> for Failure {
 
 /// The port andor3Config names, created with its camera and published.
 fn configure(args: &[ArgValue], ctx: &CommandContext) -> Result<(String, Andor3Runtime), Failure> {
+    // An empty argument, which iocsh passes as "", is reported as missing.
     let string = |i: usize, name: &str| match args.get(i) {
-        Some(ArgValue::String(s)) => s.to_str().map(str::to_owned).map_err(|e| e.to_string()),
+        Some(ArgValue::String(s)) if !s.is_empty() => {
+            s.to_str().map(str::to_owned).map_err(|e| e.to_string())
+        }
         _ => Err(format!("{name} required")),
     };
     let int = |i: usize| match args.get(i) {

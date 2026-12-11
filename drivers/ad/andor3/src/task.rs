@@ -186,10 +186,12 @@ impl Drop for Andor3Runtime {
     }
 }
 
-/// C `andor3Config`. `camera_serial` is a serial number, or the index of a
-/// camera that reports one. `max_memory` of 0 is unlimited; `max_frames` is
-/// the number of SDK frame buffers, 0 for C's default of 10. Fails when the
-/// camera does not open; once open, its loss ends the IOC.
+/// C `andor3Config`. `camera_serial` is a serial number, the index of a
+/// camera that reports one, or `auto` (not in C) for the only camera that is
+/// not a simulator, when every device is identified. `max_memory` of 0 is
+/// unlimited; `max_frames` is the number of SDK frame buffers, 0 for C's
+/// default of 10. Fails when the camera does not open; once open, its loss
+/// ends the IOC.
 pub fn create_andor3(
     claim: &PortClaim,
     camera_serial: &str,
@@ -379,13 +381,32 @@ mod tests {
         ) else {
             panic!("a port without its camera");
         };
-        // A device held elsewhere, a camera in another IOC, adds its error.
-        assert!(
-            message.starts_with("camera connection failed (camera SFT-9999 not found"),
-            "{message}"
+        assert_eq!(
+            message,
+            "camera connection failed (camera SFT-9999 not found)"
         );
         assert_eq!(crate::sdk::devices_left_open(), 0);
         assert!(crate::sdk::library_finalised());
+    }
+
+    #[test]
+    fn a_failed_registration_names_the_camera_auto_opened() {
+        let faults = Arc::new(Faults::default());
+        *crate::sdk::REGISTER_REFUSED.lock() = Some(("ExposureTime", AtError(2)));
+        crate::sdk::TAKEN_AS_REAL.lock().push("SFT-1001");
+        let claim = claim_port("SIM_AUTO_REGISTER").unwrap();
+        let seam = Seam {
+            faults: faults.clone(),
+        };
+        let rt = create(&claim, "auto", 0, 4, NDArrayOutput::new(), seam).unwrap();
+        let traced = faults.traced.lock().clone();
+        assert!(
+            traced.contains(
+                &"andor3:andor3: failed to register all features for camera SFT-1001\n".to_string()
+            ),
+            "{traced:?}"
+        );
+        drop(rt);
     }
 
     #[test]

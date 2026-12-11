@@ -14,11 +14,13 @@
 epicsEnvSet("PREFIX", "13ANDOR3:")
 # The port name for the detector
 epicsEnvSet("PORT",   "ANDOR")
-# The camera's serial number. An index also selects a camera, but the
-# SDK's simulators (SIMCAM CMOS, serials SFT-1000 and SFT-1001) follow any
-# real camera, so with none attached index 0 is a simulator and the IOC
-# would run on synthetic frames.
-epicsEnvSet("CAMERA", "$(CAMERA=VSC-12345)")
+# The camera: auto opens the only one attached that is not one of the SDK's
+# simulators (SIMCAM CMOS, serials SFT-1000 and SFT-1001) or held by another
+# port of this IOC, and fails with none, several, or a device it cannot
+# identify; a serial number opens that camera. An index also selects a
+# camera, but the simulators follow any real one, so with none attached
+# index 0 is a simulator and the IOC would run on synthetic frames.
+epicsEnvSet("CAMERA", "$(CAMERA=auto)")
 # The queue size for all plugins
 epicsEnvSet("QSIZE",  "21")
 # The maximim image width; used for row profiles in the NDPluginStats plugin

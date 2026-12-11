@@ -122,12 +122,20 @@ installed:
 - **ad-andor3 / andor3-ioc** need the Andor SDK3 (`libatcore`) under
   `ANDOR_SDK3_ROOT` (default `/usr/local`, where Andor's `install_andor`
   puts `lib/`). Without it the build script warns and the test and IOC
-  binaries fail at link. Set `CAMERA` in `st.cmd` to the camera's serial
-  number. An index also selects a camera, but Andor's installer always
-  installs `libatdevsimcam`, whose two simulated cameras the SDK lists
-  after any real one, so with no camera attached an index can select a
-  simulator. `CAMERA=SFT-1000` in the environment runs the IOC on the first
-  simulator, which the tests also open.
+  binaries fail at link. Andor's installer always installs
+  `libatdevsimcam`, whose two simulated cameras (`SIMCAM CMOS`, serials
+  `SFT-1000` and `SFT-1001`) the SDK lists after any real one. `CAMERA` in
+  `st.cmd` defaults to `auto`, which opens the only camera attached that
+  is not a simulator. A camera another port of this IOC holds is passed
+  over, so once one port has opened a camera by its serial, a second
+  port's `auto` opens the remaining one. With none, with more than one, or
+  with a device it cannot identify (one that does not open, held by
+  another process, or whose serial number does not read or is empty, or
+  whose model does not read), `andor3Config` fails and names every device
+  it saw. Set `CAMERA` to a serial number then, or to pin the IOC to one
+  camera. An index also selects a camera, but with no camera attached an
+  index can select a simulator. `CAMERA=SFT-1000` in the environment runs
+  the IOC on the first simulator, which the tests also open.
 
 On a machine without the SDKs, scope checks to the crates you touched,
 e.g. `cargo clippy -p motor-newport -p xps-ioc --all-targets -- -D warnings`.
@@ -256,7 +264,8 @@ directly through hand-declared bindings to `atcore`.
 - **Build/run:** `cargo run -p andor3-ioc --release -- iocs/ad/andor3-ioc/st.cmd`
 - **iocsh:** `andor3Config(portName, cameraSerial, maxBuffers, maxMemory,
   priority, stackSize, maxFrames)`, where `cameraSerial` is a serial
-  number or a zero-based camera index and `maxFrames` is the number of SDK
+  number, a zero-based camera index or `auto` (not in C: the only camera
+  that is not a simulator) and `maxFrames` is the number of SDK
   frame buffers (0 for 10). `maxBuffers`, `priority` and `stackSize` are
   accepted and unused.
 - **Records:** `db/andor3.template` and `db/andor3_settings.req` are

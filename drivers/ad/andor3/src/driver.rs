@@ -332,6 +332,8 @@ impl Andor3 {
     }
 
     fn trace_error(&self, args: std::fmt::Arguments<'_>) {
+        #[cfg(test)]
+        self.seam.faults.traced.lock().push(args.to_string());
         self.ad.port_base.trace_print(TraceMask::ERROR, args);
     }
 
@@ -434,9 +436,10 @@ impl Andor3 {
             }
         }
         if failed {
+            let serial = self.link.held().map(|c| c.serial().to_owned());
             self.trace_error(format_args!(
                 "{DRIVER_NAME}:andor3: failed to register all features for camera {}\n",
-                self.serial
+                serial.unwrap_or_default()
             ));
         }
         #[cfg(test)]
