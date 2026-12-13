@@ -1461,6 +1461,35 @@ where
     )
 }
 
+/// A port of bare `QuadEmBase` parameters, for a test's read thread to post
+/// to.
+#[cfg(test)]
+pub(crate) fn bare_port(
+    name: &str,
+) -> (
+    epics_rs::asyn::runtime::port::PortRuntimeHandle,
+    QuadEmParams,
+) {
+    struct Bare(QuadEmBase);
+    impl PortDriver for Bare {
+        fn base(&self) -> &PortDriverBase {
+            &self.0.port_base
+        }
+        fn base_mut(&mut self) -> &mut PortDriverBase {
+            &mut self.0.port_base
+        }
+    }
+    let base = QuadEmBase::new(name, 0).unwrap();
+    let params = base.params;
+    let (runtime, _actor) = epics_rs::asyn::runtime::port::create_port_runtime(
+        &epics_rs::asyn::registry::claim_port(name).unwrap(),
+        Bare(base),
+        epics_rs::asyn::runtime::config::RuntimeConfig::default(),
+    )
+    .unwrap();
+    (runtime, params)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -565,196 +565,204 @@ struct ReadContext {
 
 /// C++ `drvAHxxx::readThread`.
 fn read_thread(ctx: ReadContext) {
-    let mut read_format = QeReadFormat::Binary;
-
     loop {
-        if !ctx.shared.is_acquiring() {
-            ctx.shared.set_reading_active(false);
-            ctx.shared.acquire_start.wait();
-            read_format = QeReadFormat::from_i32(ctx.shared.acq.lock().read_format);
-            ctx.shared.set_reading_active(true);
-        }
+        // Every run, the first included, starts at the latched start signal.
+        // C takes it only when acquiring_ is 0 (drvAHxxx.cpp:206), so a thread
+        // first scheduled after setAcquire(1) reads with readingActive_ 0,
+        // which setAcquire(0) takes as stopped (:483).
+        ctx.shared.set_reading_active(false);
+        ctx.shared.acquire_start.wait();
+        let read_format = QeReadFormat::from_i32(ctx.shared.acq.lock().read_format);
+        ctx.shared.set_reading_active(true);
+        while ctx.shared.is_acquiring() {
+            let ah401_series = ctx.ah401_series.load(Ordering::Acquire);
 
-        let ah401_series = ctx.ah401_series.load(Ordering::Acquire);
+            // C++ `if (valuesPerRead_ < 1) valuesPerRead_ = 1;` — the clamp is
+            // written back to the driver's member, not to the parameter library.
+            let values_per_read = {
+                let mut acq = ctx.shared.acq.lock();
+                if acq.values_per_read < 1 {
+                    acq.values_per_read = 1;
+                }
+                acq.values_per_read
+            };
 
-        // C++ `if (valuesPerRead_ < 1) valuesPerRead_ = 1;` — the clamp is
-        // written back to the driver's member, not to the parameter library.
-        let values_per_read = {
-            let mut acq = ctx.shared.acq.lock();
-            if acq.values_per_read < 1 {
-                acq.values_per_read = 1;
-            }
-            acq.values_per_read
-        };
+            let (resolution, num_channels) = {
+                let acq = ctx.shared.acq.lock();
+                (
+                    acq.resolution,
+                    (acq.num_channels as usize).clamp(1, QE_MAX_INPUTS),
+                )
+            };
+            // C++ forces numChannels_ = 4 for the AH401 series in the binary path.
+            let num_channels = if ah401_series {
+                proto::AH401_NUM_CHANNELS
+            } else {
+                num_channels
+            };
 
-        let (resolution, num_channels) = {
-            let acq = ctx.shared.acq.lock();
-            (
-                acq.resolution,
-                (acq.num_channels as usize).clamp(1, QE_MAX_INPUTS),
-            )
-        };
-        // C++ forces numChannels_ = 4 for the AH401 series in the binary path.
-        let num_channels = if ah401_series {
-            proto::AH401_NUM_CHANNELS
-        } else {
-            num_channels
-        };
+            let mut raw = [0.0f64; QE_MAX_INPUTS];
 
-        let mut raw = [0.0f64; QE_MAX_INPUTS];
+            match read_format {
+                QeReadFormat::Binary => {
+                    let n_requested = if ah401_series {
+                        proto::ah401_read_len(values_per_read as usize)
+                    } else {
+                        proto::ah501_read_len(resolution, num_channels, values_per_read as usize)
+                    };
+                    let ext_gate = ctx.is_ah501be
+                        && QeTriggerMode::from_i32(ctx.shared.acq.lock().trigger_mode)
+                            == QeTriggerMode::ExtGate;
 
-        match read_format {
-            QeReadFormat::Binary => {
-                let n_requested = if ah401_series {
-                    proto::ah401_read_len(values_per_read as usize)
-                } else {
-                    proto::ah501_read_len(resolution, num_channels, values_per_read as usize)
-                };
-                let ext_gate = ctx.is_ah501be
-                    && QeTriggerMode::from_i32(ctx.shared.acq.lock().trigger_mode)
-                        == QeTriggerMode::ExtGate;
-
-                let mut outcome = match outcome(ctx.io.locked_read_binary(n_requested)) {
-                    (o, Ok(()))
-                        if o.data.len() == n_requested && o.eom.contains(EomReason::CNT) =>
-                    {
-                        o
-                    }
-                    (o, status @ Ok(())) => {
-                        trace::print_read_error(&ctx.handle, "drvAHxxx:readThread", &o, &status);
-                        thread::sleep(READ_ERROR_BACKOFF);
-                        continue;
-                    }
-                    (o, Err(e)) => {
-                        // C++ `readThread` (drvAHxxx.cpp:252-259): in Ext.
-                        // Gate mode the AH501BE answers its `ACK\r\n`
-                        // preamble and then goes quiet waiting for the
-                        // external gate pulse, so the binary read times out
-                        // after exactly those 5 bytes.
-                        if !is_timeout(&e) {
+                    let mut outcome = match outcome(ctx.io.locked_read_binary(n_requested)) {
+                        (o, Ok(()))
+                            if o.data.len() == n_requested && o.eom.contains(EomReason::CNT) =>
+                        {
+                            o
+                        }
+                        (o, status @ Ok(())) => {
                             trace::print_read_error(
                                 &ctx.handle,
                                 "drvAHxxx:readThread",
                                 &o,
-                                &Err(e),
+                                &status,
                             );
                             thread::sleep(READ_ERROR_BACKOFF);
-                        } else if is_ext_gate_ack_timeout(&o.data, &e, ext_gate) {
-                            asyn_print!(
-                                ctx.handle,
-                                IO_DRIVER,
-                                "drvAHxxx::readThread timeout with nRead=5, triggering callbacks\n"
-                            );
-                            let _ = ctx.shared.trigger_callbacks(&ctx.handle);
+                            continue;
                         }
-                        continue;
-                    }
-                };
-
-                // C++ `readThread` (drvAHxxx.cpp:265-283): a full, correctly
-                // terminated read can still start with the ACK preamble if
-                // the gate fired between the ACK and the rest of the frame
-                // arriving. Trigger, then shift the preamble out and top the
-                // buffer back up to `n_requested`. `accumulate_binary_*`
-                // below already rejects a too-short buffer, so a failed or
-                // short refill is caught there rather than re-checked here.
-                if ext_gate && proto::starts_with_ack_preamble(&outcome.data) {
-                    asyn_print!(
-                        ctx.handle,
-                        IO_DRIVER,
-                        "drvAHxxx::readThread found ACK\\r\\n at start of data, triggering callbacks\n"
-                    );
-                    let _ = ctx.shared.trigger_callbacks(&ctx.handle);
-                    let preamble_len = proto::ACK_PREAMBLE.len();
-                    outcome.data.drain(0..preamble_len);
-                    let (extra, status) =
-                        crate::octet::outcome(ctx.io.locked_read_binary(preamble_len));
-                    match &status {
-                        Ok(())
-                            if extra.data.len() == preamble_len
-                                && extra.eom.contains(EomReason::CNT) => {}
-                        _ => {
-                            let (status, n_read, eom) = trace::read_result(&extra, &status);
-                            asyn_print!(
-                                ctx.handle,
-                                ERROR,
-                                "drvAHxxx:readThread: unexpected error reading additional {preamble_len} bytes from meter status={}, nRead={n_read}, eomReason={eom}\n",
-                                status as i32
-                            );
-                        }
-                    }
-                    // C reads the refill into the frame whatever its status.
-                    outcome.data.extend_from_slice(&extra.data);
-                }
-                trace::print_io(
-                    &ctx.handle,
-                    trace::TraceMask::IO_DRIVER,
-                    &outcome.data,
-                    format_args!("drvAHxxx::readThread buffer read\n"),
-                );
-
-                let decoded = if ah401_series {
-                    proto::accumulate_binary_ah401(&outcome.data, values_per_read as usize)
-                } else {
-                    proto::accumulate_binary_ah501(
-                        &outcome.data,
-                        resolution,
-                        num_channels,
-                        values_per_read as usize,
-                    )
-                };
-                let Some(values) = decoded else {
-                    continue;
-                };
-                raw = values;
-            }
-            QeReadFormat::Ascii => {
-                for _ in 0..values_per_read {
-                    let outcome = match outcome(ctx.io.locked_read_line(proto::ASCII_BUFFER_SIZE)) {
-                        (o, Ok(())) if o.eom.contains(EomReason::EOS) => o,
-                        (o, status) => {
-                            if trace::read_result(&o, &status).0 != AsynStatus::Timeout {
+                        (o, Err(e)) => {
+                            // C++ `readThread` (drvAHxxx.cpp:252-259): in Ext.
+                            // Gate mode the AH501BE answers its `ACK\r\n`
+                            // preamble and then goes quiet waiting for the
+                            // external gate pulse, so the binary read times out
+                            // after exactly those 5 bytes.
+                            if !is_timeout(&e) {
                                 trace::print_read_error(
                                     &ctx.handle,
                                     "drvAHxxx:readThread",
                                     &o,
-                                    &status,
+                                    &Err(e),
                                 );
                                 thread::sleep(READ_ERROR_BACKOFF);
+                            } else if is_ext_gate_ack_timeout(&o.data, &e, ext_gate) {
+                                asyn_print!(
+                                    ctx.handle,
+                                    IO_DRIVER,
+                                    "drvAHxxx::readThread timeout with nRead=5, triggering callbacks\n"
+                                );
+                                let _ = ctx.shared.trigger_callbacks(&ctx.handle);
                             }
                             continue;
                         }
                     };
-                    let line = outcome.as_str();
-                    let values = if ah401_series {
-                        proto::parse_ascii_ah401(&line, proto::AH401_NUM_CHANNELS)
+
+                    // C++ `readThread` (drvAHxxx.cpp:265-283): a full, correctly
+                    // terminated read can still start with the ACK preamble if
+                    // the gate fired between the ACK and the rest of the frame
+                    // arriving. Trigger, then shift the preamble out and top the
+                    // buffer back up to `n_requested`. `accumulate_binary_*`
+                    // below already rejects a too-short buffer, so a failed or
+                    // short refill is caught there rather than re-checked here.
+                    if ext_gate && proto::starts_with_ack_preamble(&outcome.data) {
+                        asyn_print!(
+                            ctx.handle,
+                            IO_DRIVER,
+                            "drvAHxxx::readThread found ACK\\r\\n at start of data, triggering callbacks\n"
+                        );
+                        let _ = ctx.shared.trigger_callbacks(&ctx.handle);
+                        let preamble_len = proto::ACK_PREAMBLE.len();
+                        outcome.data.drain(0..preamble_len);
+                        let (extra, status) =
+                            crate::octet::outcome(ctx.io.locked_read_binary(preamble_len));
+                        match &status {
+                            Ok(())
+                                if extra.data.len() == preamble_len
+                                    && extra.eom.contains(EomReason::CNT) => {}
+                            _ => {
+                                let (status, n_read, eom) = trace::read_result(&extra, &status);
+                                asyn_print!(
+                                    ctx.handle,
+                                    ERROR,
+                                    "drvAHxxx:readThread: unexpected error reading additional {preamble_len} bytes from meter status={}, nRead={n_read}, eomReason={eom}\n",
+                                    status as i32
+                                );
+                            }
+                        }
+                        // C reads the refill into the frame whatever its status.
+                        outcome.data.extend_from_slice(&extra.data);
+                    }
+                    trace::print_io(
+                        &ctx.handle,
+                        trace::TraceMask::IO_DRIVER,
+                        &outcome.data,
+                        format_args!("drvAHxxx::readThread buffer read\n"),
+                    );
+
+                    let decoded = if ah401_series {
+                        proto::accumulate_binary_ah401(&outcome.data, values_per_read as usize)
                     } else {
-                        // The meter answers ACK once the requested number of
-                        // trigger samples has been delivered.
-                        if line.contains("ACK") {
-                            break;
-                        }
-                        let n_expected = proto::ah501_ascii_expected_len(resolution, num_channels);
-                        if outcome.data.len() != n_expected {
-                            asyn_print!(
-                                ctx.handle,
-                                ERROR,
-                                "drvAHxxx:readThread: error reading meter nRead={}, expected {n_expected}, input={line}\n",
-                                outcome.data.len()
-                            );
-                            continue;
-                        }
-                        proto::parse_ascii_ah501(&line, resolution, num_channels)
+                        proto::accumulate_binary_ah501(
+                            &outcome.data,
+                            resolution,
+                            num_channels,
+                            values_per_read as usize,
+                        )
                     };
-                    for (acc, v) in raw.iter_mut().zip(values) {
-                        *acc += v;
+                    let Some(values) = decoded else {
+                        continue;
+                    };
+                    raw = values;
+                }
+                QeReadFormat::Ascii => {
+                    for _ in 0..values_per_read {
+                        let outcome =
+                            match outcome(ctx.io.locked_read_line(proto::ASCII_BUFFER_SIZE)) {
+                                (o, Ok(())) if o.eom.contains(EomReason::EOS) => o,
+                                (o, status) => {
+                                    if trace::read_result(&o, &status).0 != AsynStatus::Timeout {
+                                        trace::print_read_error(
+                                            &ctx.handle,
+                                            "drvAHxxx:readThread",
+                                            &o,
+                                            &status,
+                                        );
+                                        thread::sleep(READ_ERROR_BACKOFF);
+                                    }
+                                    continue;
+                                }
+                            };
+                        let line = outcome.as_str();
+                        let values = if ah401_series {
+                            proto::parse_ascii_ah401(&line, proto::AH401_NUM_CHANNELS)
+                        } else {
+                            // The meter answers ACK once the requested number of
+                            // trigger samples has been delivered.
+                            if line.contains("ACK") {
+                                break;
+                            }
+                            let n_expected =
+                                proto::ah501_ascii_expected_len(resolution, num_channels);
+                            if outcome.data.len() != n_expected {
+                                asyn_print!(
+                                    ctx.handle,
+                                    ERROR,
+                                    "drvAHxxx:readThread: error reading meter nRead={}, expected {n_expected}, input={line}\n",
+                                    outcome.data.len()
+                                );
+                                continue;
+                            }
+                            proto::parse_ascii_ah501(&line, resolution, num_channels)
+                        };
+                        for (acc, v) in raw.iter_mut().zip(values) {
+                            *acc += v;
+                        }
                     }
                 }
             }
-        }
 
-        proto::average_over_values_per_read(&mut raw, num_channels, values_per_read);
-        ctx.shared.compute_positions(&ctx.handle, &ctx.params, &raw);
+            proto::average_over_values_per_read(&mut raw, num_channels, values_per_read);
+            ctx.shared.compute_positions(&ctx.handle, &ctx.params, &raw);
+        }
     }
 }
 
@@ -1184,5 +1192,34 @@ mod tests {
             message: "read timeout".into(),
         };
         assert!(is_ext_gate_ack_timeout(proto::ACK_PREAMBLE, &timeout, true));
+    }
+
+    /// set_acquire(1) raises `acquiring` before its signal; a read thread
+    /// first scheduled after both still takes the start.
+    #[test]
+    fn a_read_thread_first_scheduled_after_the_start_takes_it() {
+        let (port, params) = crate::drv_quad_em::bare_port("QE_AH_LATE");
+        let (shared, _triggers) = QuadEmShared::new(16);
+        shared.set_acquiring(true);
+        shared.acquire_start.signal();
+        let ctx = ReadContext {
+            io: OctetIo::unbound(Duration::from_millis(10)),
+            handle: port.port_handle().clone(),
+            params,
+            shared: shared.clone(),
+            ah401_series: Arc::new(AtomicBool::new(false)),
+            is_ah501be: false,
+        };
+        thread::spawn(move || read_thread(ctx));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !shared.is_reading_active() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read thread runs without its start"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        shared.set_acquiring(false);
+        std::mem::forget(port);
     }
 }

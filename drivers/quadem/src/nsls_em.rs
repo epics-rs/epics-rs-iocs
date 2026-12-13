@@ -548,43 +548,44 @@ struct ReadContext {
 
 /// C++ `drvNSLS_EM::readThread`.
 fn read_thread(ctx: ReadContext) {
-    let mut ping_pong = PingPong::Both;
-
     loop {
-        if !ctx.shared.is_acquiring() {
-            ctx.shared.set_reading_active(false);
-            ctx.shared.acquire_start.wait();
-            ctx.shared.set_reading_active(true);
-            let _ = ctx.data.locked(|port| port.flush());
-            ping_pong = ctx.state.lock().ping_pong;
-        }
-
-        let outcome = match outcome(ctx.data.locked_read_line(proto::DATA_BUFFER_SIZE)) {
-            (o, Ok(())) if o.eom.contains(EomReason::EOS) => o,
-            (o, status) => {
-                if trace::read_result(&o, &status).0 != AsynStatus::Timeout {
-                    trace::print_read_error(&ctx.handle, "drvNSLS_EM:readThread", &o, &status);
-                    thread::sleep(READ_ERROR_BACKOFF);
+        // Every run, the first included, starts at the latched start signal.
+        // C takes it only when acquiring_ is 0 (drvNSLS_EM.cpp:338), so a thread
+        // first scheduled after setAcquire(1) reads with readingActive_ 0,
+        // which setAcquire(0) takes as stopped (:400).
+        ctx.shared.set_reading_active(false);
+        ctx.shared.acquire_start.wait();
+        ctx.shared.set_reading_active(true);
+        let _ = ctx.data.locked(|port| port.flush());
+        let ping_pong = ctx.state.lock().ping_pong;
+        while ctx.shared.is_acquiring() {
+            let outcome = match outcome(ctx.data.locked_read_line(proto::DATA_BUFFER_SIZE)) {
+                (o, Ok(())) if o.eom.contains(EomReason::EOS) => o,
+                (o, status) => {
+                    if trace::read_result(&o, &status).0 != AsynStatus::Timeout {
+                        trace::print_read_error(&ctx.handle, "drvNSLS_EM:readThread", &o, &status);
+                        thread::sleep(READ_ERROR_BACKOFF);
+                    }
+                    continue;
                 }
+            };
+
+            // C++ prints nothing for a line it cannot scan.
+            let Some(sample) = proto::parse_sample(&outcome.as_str()) else {
+                continue;
+            };
+            if !proto::sample_wanted(&sample, ping_pong) {
                 continue;
             }
-        };
 
-        // C++ prints nothing for a line it cannot scan.
-        let Some(sample) = proto::parse_sample(&outcome.as_str()) else {
-            continue;
-        };
-        if !proto::sample_wanted(&sample, ping_pong) {
-            continue;
+            let scale_factor = ctx.state.lock().scale_factor;
+            let mut data = [0.0f64; QE_MAX_INPUTS];
+            for (slot, raw) in data.iter_mut().zip(sample.raw) {
+                *slot = raw as f64 * scale_factor;
+            }
+            ctx.shared
+                .compute_positions(&ctx.handle, &ctx.params, &data);
         }
-
-        let scale_factor = ctx.state.lock().scale_factor;
-        let mut data = [0.0f64; QE_MAX_INPUTS];
-        for (slot, raw) in data.iter_mut().zip(sample.raw) {
-            *slot = raw as f64 * scale_factor;
-        }
-        ctx.shared
-            .compute_positions(&ctx.handle, &ctx.params, &data);
     }
 }
 
@@ -953,5 +954,36 @@ mod tests {
     #[test]
     fn is_timeout_rejects_a_real_error() {
         assert!(!is_timeout(&error("boom")));
+    }
+
+    /// set_acquire(1) raises `acquiring` before its signal; a read thread
+    /// first scheduled after both still takes the start.
+    #[test]
+    fn a_read_thread_first_scheduled_after_the_start_takes_it() {
+        let (port, params) = crate::drv_quad_em::bare_port("QE_NSLS_LATE");
+        let (shared, _triggers) = QuadEmShared::new(16);
+        shared.set_acquiring(true);
+        shared.acquire_start.signal();
+        let ctx = ReadContext {
+            data: OctetIo::unbound(Duration::from_millis(10)),
+            handle: port.port_handle().clone(),
+            params,
+            shared: shared.clone(),
+            state: Arc::new(parking_lot::Mutex::new(NslsState {
+                scale_factor: 0.0,
+                ping_pong: PingPong::Both,
+            })),
+        };
+        thread::spawn(move || read_thread(ctx));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !shared.is_reading_active() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read thread runs without its start"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        shared.set_acquiring(false);
+        std::mem::forget(port);
     }
 }
