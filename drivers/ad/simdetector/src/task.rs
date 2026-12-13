@@ -307,10 +307,15 @@ async fn sim_task(mut ctx: SimTaskContext) {
             .await
             .unwrap_or_else(|_| SystemTime::now())
             .into();
+        // C getAttributes (simDetector.cpp:828) ignores its status.
+        let attributes = ctx.pool.owner().evaluate_attributes().await.ok().flatten();
         // simTask stamps pArrays[0] in place (simDetector.cpp:824-828).
         let Ok(image) = ctx.pool.owner().refill(0, image, |image| {
             image.set_unique_id(image_counter);
             image.update_time_stamps(stamp);
+            if let Some(attributes) = &attributes {
+                image.attributes_mut().copy_from(attributes);
+            }
         }) else {
             continue;
         };
