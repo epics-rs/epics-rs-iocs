@@ -364,9 +364,7 @@ impl NdStdArraysDriver {
             array.set_unique_id(counter);
             array.set_time_stamp(EpicsTimestamp::now().as_f64());
             array.set_timestamp(timestamp);
-            // DEVIATION: C calls getAttributes(pArray->pAttributeList) here;
-            // the NDAttributesFile machinery is not wired for this driver, so
-            // only the ColorMode attribute added at allocation is attached.
+            self.ad.attach_attributes(array.attributes_mut());
 
             // C hands `pArrays[0]` itself to the plugins; the publish is a
             // copy that shares its one pool charge, so later writes never
