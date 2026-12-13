@@ -32,9 +32,8 @@ fn reply(command: &str) -> String {
     }
 }
 
-#[test]
-fn an_acquisition_publishes_the_data_it_summed() {
-    let name = "SPECS_IMAGE";
+/// A detector on a fake SPECS server, its array callbacks on.
+fn detector(name: &str) -> ad_specs_analyser::SpecsAnalyserRuntime {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let addr = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
     std::thread::spawn(move || {
@@ -66,12 +65,20 @@ fn an_acquisition_publishes_the_data_it_summed() {
 
     let runtime =
         create_specs_analyser_detector(&claim_port(name).unwrap(), &ip, 0, 0).expect("detector");
-    let (sender, mut receiver) = ndarray_channel(&format!("{name}_SINK"), 4);
-    runtime.connect_downstream(sender);
     let (h, ad) = (runtime.port_handle(), runtime.ad_params);
     h.write_int32_blocking(ad.base.array_callbacks, 0, 1)
         .unwrap();
     h.write_int32_blocking(ad.num_exposures, 0, 1).unwrap();
+    runtime
+}
+
+#[test]
+fn an_acquisition_publishes_the_data_it_summed() {
+    let name = "SPECS_IMAGE";
+    let runtime = detector(name);
+    let (sender, mut receiver) = ndarray_channel(&format!("{name}_SINK"), 4);
+    runtime.connect_downstream(sender);
+    let (h, ad) = (runtime.port_handle(), runtime.ad_params);
     h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
 
     let frame = receiver.blocking_recv().expect("no frame was published");
@@ -80,5 +87,56 @@ fn an_acquisition_publishes_the_data_it_summed() {
         [2, 2]
     );
     assert_eq!(frame.data().as_slice::<f64>(), Some(&DATA[..]));
+    std::mem::forget(runtime);
+}
+
+/// C `getAttributes` on the image before its callback, after NDArrayCounter
+/// was stored (specsAnalyser.cpp:655-664).
+#[test]
+fn an_acquisition_carries_the_attributes_file_set() {
+    use epics_rs::ad_core::attributes::NDAttrValue;
+    use epics_rs::asyn::request::RequestOp;
+    use epics_rs::asyn::user::AsynUser;
+
+    let name = "SPECS_ATTRS";
+    let runtime = detector(name);
+    let (sender, mut receiver) = ndarray_channel(&format!("{name}_SINK"), 4);
+    runtime.connect_downstream(sender);
+    let (h, ad) = (runtime.port_handle(), runtime.ad_params);
+    let owner = runtime.pool().owner().clone();
+    owner
+        .attributes()
+        .lock()
+        .functions
+        .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+    let xml = r#"<Attributes>
+        <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+        <Attribute name="Pv" type="EPICS_PV" source="SPECS:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+        <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+    </Attributes>"#;
+    h.submit_blocking(
+        RequestOp::OctetWrite {
+            data: xml.as_bytes().to_vec(),
+        },
+        AsynUser::new(ad.base.attributes_file).with_addr(0),
+    )
+    .unwrap();
+    owner
+        .attributes()
+        .lock()
+        .list
+        .get("Pv")
+        .and_then(|a| a.epics_pv_source())
+        .expect("EPICS_PV attribute loaded")
+        .cell()
+        .set(NDAttrValue::Float64(2.5));
+    h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+
+    let frame = receiver.blocking_recv().expect("no frame was published");
+    let value = |name| frame.attributes.get(name).map(|a| a.value.clone());
+    assert_eq!(value("Counter"), Some(NDAttrValue::Int32(frame.unique_id)));
+    assert_eq!(frame.unique_id, 1);
+    assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+    assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
     std::mem::forget(runtime);
 }
