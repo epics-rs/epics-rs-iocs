@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use epics_rs::asyn::interfaces::InterfaceType;
 use epics_rs::asyn::param::ParamValue;
 use epics_rs::asyn::port_handle::PortHandle;
-use epics_rs::asyn::request::ParamSetValue;
+use epics_rs::asyn::request::{ParamSetValue, RequestOp};
 use epics_rs::asyn::sync_io::SyncIOHandle;
 use epics_rs::asyn::trace::TraceMask;
+use epics_rs::asyn::user::AsynUser;
 
 use epics_rs::ad_core::attributes::{NDAttrSource, NDAttrValue, NDAttribute, NDAttributeList};
 use epics_rs::ad_core::ndarray::{NDDataType, NDDataViewMut, NDDimension};
@@ -292,6 +293,14 @@ async fn data_loop(ctx: DataContext) {
                 .unwrap_or(1)
                 != 0
             {
+                // C stores these before getAttributes reads them
+                // (pixirad.cpp:1013, :1055-1060); the pass below posts them.
+                let _ = ctx.handle.submit_unanswered(
+                    RequestOp::SetParams {
+                        updates: updates.clone(),
+                    },
+                    AsynUser::new(0).with_addr(0),
+                );
                 publish(&ctx, array, colors, unique_id, epics_ts).await;
             }
             if images_taken >= sync.read_int32(ctx.ad_params.num_images).unwrap_or(1) {
@@ -342,6 +351,12 @@ async fn publish(
     frame.set_timestamp(epics_ts);
     frame.set_time_stamp(ts.as_f64());
     *frame.attributes_mut() = attributes;
+    // C getAttributes (pixirad.cpp:1067) ignores its status.
+    let _ = ctx
+        .pool
+        .owner()
+        .get_attributes(frame.attributes_mut())
+        .await;
 
     // C stores no array size, dimension or time-stamp param per image; the
     // constructor's values stand (pixirad.cpp:1051-1079).
