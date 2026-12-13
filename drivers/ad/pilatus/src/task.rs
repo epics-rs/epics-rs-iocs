@@ -585,6 +585,13 @@ async fn acq_loop(mut w: Worker, start: Arc<Event>) {
                     // C updateTimeStamps (pilatusDetector.cpp:1227).
                     let ts = w.ctx.update_time_stamp().await;
                     stamp_frame(&mut array, image_counter, ts, description);
+                    // C getAttributes (pilatusDetector.cpp:1230) ignores its
+                    // status.
+                    let _ = w
+                        .pool
+                        .owner()
+                        .get_attributes(array.fill().attributes_mut())
+                        .await;
                     w.output.publish(array).await;
                 }
             }
