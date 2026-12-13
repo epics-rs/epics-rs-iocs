@@ -220,6 +220,8 @@ async fn publish(s: &Arc<Shared>, reply: &[u8], nmodules: usize, nbits: i32) -> 
     frame.set_unique_id(counter);
     frame.update_time_stamps(EpicsTimestamp::now());
     *frame.attributes_mut() = attributes;
+    // C getAttributes (mythen.cpp:1000) ignores its status.
+    let _ = s.pool.owner().get_attributes(frame.attributes_mut()).await;
 
     let array = array.share();
     if s.get_int(s.ad.base.array_callbacks).await != 0 {
