@@ -314,8 +314,6 @@ pub fn create_sim_detector(
         handle: runtime_handle.port_handle().clone(),
         publisher: ArrayPublisher::new(array_output.clone()),
         pool: pool.clone(),
-        ad: ad_params,
-        sim: sim_params,
     });
 
     Ok(SimDetectorRuntime {
@@ -875,6 +873,35 @@ mod tests {
         assert_eq!(frame.unique_id, 1);
         assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
         assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+        std::mem::forget(rt);
+    }
+
+    /// simTask reads the frame's parameters and counters under the lock at
+    /// the top of each frame and at its readout (simDetector.cpp:761-768,
+    /// :814-818), so a write between two frames shapes the next one.
+    #[test]
+    fn a_write_between_frames_takes_effect_on_the_next_frame() {
+        use epics_rs::ad_core::driver::ImageMode;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+
+        let rt = single_image_detector_sized("SIM_NEXT_FRAME", 16, NDDataType::UInt8, 1, 0);
+        let (tx, mut rx) = ndarray_channel("SIM_NEXT_FRAME_SINK", 8);
+        rt.connect_downstream(tx);
+        let (h, ad) = (rt.runtime_handle.port_handle(), rt.ad_params);
+        h.write_int32_blocking(ad.image_mode, 0, ImageMode::Continuous as i32)
+            .unwrap();
+        h.write_float64_blocking(ad.acquire_period, 0, 0.5).unwrap();
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+
+        let first = rx.blocking_recv().expect("first frame");
+        assert_eq!(first.dims[0].size, 16);
+        h.write_int32_blocking(ad.size_x, 0, 8).unwrap();
+        h.write_int32_blocking(ad.base.array_counter, 0, 100)
+            .unwrap();
+        let next = rx.blocking_recv().expect("next frame");
+        h.write_int32_blocking(ad.acquire, 0, 0).unwrap();
+        assert_eq!(next.dims[0].size, 8);
+        assert_eq!(next.unique_id, 101);
         std::mem::forget(rt);
     }
 

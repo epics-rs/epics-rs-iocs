@@ -4,7 +4,6 @@ use epics_rs::ad_core::params::ADBaseParams;
 use epics_rs::asyn::error::AsynResult;
 use epics_rs::asyn::param::ParamType;
 use epics_rs::asyn::port::PortDriverBase;
-use epics_rs::asyn::port_handle::PortHandle;
 
 use epics_rs::ad_core::color::NDColorMode;
 use epics_rs::ad_core::ndarray::NDDataType;
@@ -127,100 +126,84 @@ impl SimParams {
     /// geometry, colour mode and data type statuses only make it print
     /// (simDetector.cpp:524-539), so the flag is false when one of those failed;
     /// every other read ignores its status (simDetector.cpp:57-60,251-265,364-386).
-    pub async fn read_config(&self, handle: &PortHandle, ad: &ADBaseParams) -> (SimConfig, bool) {
-        let mut status = StatusReads { handle, ok: true };
+    pub fn read_config(&self, base: &PortDriverBase, ad: &ADBaseParams) -> (SimConfig, bool) {
+        let mut ok = true;
+        let mut status = |reason| {
+            base.get_int32_param(reason, 0).unwrap_or_else(|_| {
+                ok = false;
+                0
+            })
+        };
+        let geometry = Geometry {
+            max_size_x: status(ad.max_size_x),
+            max_size_y: status(ad.max_size_y),
+            min_x: status(ad.min_x),
+            min_y: status(ad.min_y),
+            size_x: status(ad.size_x),
+            size_y: status(ad.size_y),
+            bin_x: status(ad.bin_x),
+            bin_y: status(ad.bin_y),
+            reverse_x: status(ad.reverse_x) != 0,
+            reverse_y: status(ad.reverse_y) != 0,
+        };
+        let color_mode = NDColorMode::from_i32(status(ad.base.color_mode));
+        let data_type = u8::try_from(status(ad.base.data_type))
+            .ok()
+            .and_then(NDDataType::from_ordinal)
+            // C `switch (dataType)` has no default: an out-of-range value
+            // leaves the raw buffer untouched. There is no Rust equivalent
+            // of "do nothing with an unknown type", so fall back to the
+            // ADDriverBase default (UInt8).
+            .unwrap_or(NDDataType::UInt8);
+        let i32_or_zero = |reason| base.get_int32_param(reason, 0).unwrap_or(0);
+        let f64_or_zero = |reason| base.get_float64_param(reason, 0).unwrap_or(0.0);
         let config = SimConfig {
-            geometry: Geometry {
-                max_size_x: status.i32(ad.max_size_x).await,
-                max_size_y: status.i32(ad.max_size_y).await,
-                min_x: status.i32(ad.min_x).await,
-                min_y: status.i32(ad.min_y).await,
-                size_x: status.i32(ad.size_x).await,
-                size_y: status.i32(ad.size_y).await,
-                bin_x: status.i32(ad.bin_x).await,
-                bin_y: status.i32(ad.bin_y).await,
-                reverse_x: status.i32(ad.reverse_x).await != 0,
-                reverse_y: status.i32(ad.reverse_y).await != 0,
-            },
-            color_mode: NDColorMode::from_i32(status.i32(ad.base.color_mode).await),
-            data_type: u8::try_from(status.i32(ad.base.data_type).await)
-                .ok()
-                .and_then(NDDataType::from_ordinal)
-                // C `switch (dataType)` has no default: an out-of-range value
-                // leaves the raw buffer untouched. There is no Rust equivalent
-                // of "do nothing with an unknown type", so fall back to the
-                // ADDriverBase default (UInt8).
-                .unwrap_or(NDDataType::UInt8),
-            sim_mode: SimMode::from_i32(i32_or_zero(handle, self.mode).await),
+            geometry,
+            color_mode,
+            data_type,
+            sim_mode: SimMode::from_i32(i32_or_zero(self.mode)),
 
-            gain: f64_or_zero(handle, ad.gain).await,
-            gain_x: f64_or_zero(handle, self.gain_x).await,
-            gain_y: f64_or_zero(handle, self.gain_y).await,
-            gain_red: f64_or_zero(handle, self.gain_red).await,
-            gain_green: f64_or_zero(handle, self.gain_green).await,
-            gain_blue: f64_or_zero(handle, self.gain_blue).await,
+            gain: f64_or_zero(ad.gain),
+            gain_x: f64_or_zero(self.gain_x),
+            gain_y: f64_or_zero(self.gain_y),
+            gain_red: f64_or_zero(self.gain_red),
+            gain_green: f64_or_zero(self.gain_green),
+            gain_blue: f64_or_zero(self.gain_blue),
 
-            offset: f64_or_zero(handle, self.offset).await,
-            noise: f64_or_zero(handle, self.noise).await,
+            offset: f64_or_zero(self.offset),
+            noise: f64_or_zero(self.noise),
 
-            peak_start_x: i32_or_zero(handle, self.peak_start_x).await,
-            peak_start_y: i32_or_zero(handle, self.peak_start_y).await,
-            peak_width_x: i32_or_zero(handle, self.peak_width_x).await,
-            peak_width_y: i32_or_zero(handle, self.peak_width_y).await,
-            peak_num_x: i32_or_zero(handle, self.peak_num_x).await,
-            peak_num_y: i32_or_zero(handle, self.peak_num_y).await,
-            peak_step_x: i32_or_zero(handle, self.peak_step_x).await,
-            peak_step_y: i32_or_zero(handle, self.peak_step_y).await,
-            peak_height_variation: f64_or_zero(handle, self.peak_height_variation).await,
+            peak_start_x: i32_or_zero(self.peak_start_x),
+            peak_start_y: i32_or_zero(self.peak_start_y),
+            peak_width_x: i32_or_zero(self.peak_width_x),
+            peak_width_y: i32_or_zero(self.peak_width_y),
+            peak_num_x: i32_or_zero(self.peak_num_x),
+            peak_num_y: i32_or_zero(self.peak_num_y),
+            peak_step_x: i32_or_zero(self.peak_step_x),
+            peak_step_y: i32_or_zero(self.peak_step_y),
+            peak_height_variation: f64_or_zero(self.peak_height_variation),
 
             x_sine: SineParams {
-                operation: SineOperation::from_i32(
-                    i32_or_zero(handle, self.x_sine_operation).await,
-                ),
-                amplitude1: f64_or_zero(handle, self.x_sine1_amplitude).await,
-                frequency1: f64_or_zero(handle, self.x_sine1_frequency).await,
-                phase1: f64_or_zero(handle, self.x_sine1_phase).await,
-                amplitude2: f64_or_zero(handle, self.x_sine2_amplitude).await,
-                frequency2: f64_or_zero(handle, self.x_sine2_frequency).await,
-                phase2: f64_or_zero(handle, self.x_sine2_phase).await,
+                operation: SineOperation::from_i32(i32_or_zero(self.x_sine_operation)),
+                amplitude1: f64_or_zero(self.x_sine1_amplitude),
+                frequency1: f64_or_zero(self.x_sine1_frequency),
+                phase1: f64_or_zero(self.x_sine1_phase),
+                amplitude2: f64_or_zero(self.x_sine2_amplitude),
+                frequency2: f64_or_zero(self.x_sine2_frequency),
+                phase2: f64_or_zero(self.x_sine2_phase),
             },
             y_sine: SineParams {
-                operation: SineOperation::from_i32(
-                    i32_or_zero(handle, self.y_sine_operation).await,
-                ),
-                amplitude1: f64_or_zero(handle, self.y_sine1_amplitude).await,
-                frequency1: f64_or_zero(handle, self.y_sine1_frequency).await,
-                phase1: f64_or_zero(handle, self.y_sine1_phase).await,
-                amplitude2: f64_or_zero(handle, self.y_sine2_amplitude).await,
-                frequency2: f64_or_zero(handle, self.y_sine2_frequency).await,
-                phase2: f64_or_zero(handle, self.y_sine2_phase).await,
+                operation: SineOperation::from_i32(i32_or_zero(self.y_sine_operation)),
+                amplitude1: f64_or_zero(self.y_sine1_amplitude),
+                frequency1: f64_or_zero(self.y_sine1_frequency),
+                phase1: f64_or_zero(self.y_sine1_phase),
+                amplitude2: f64_or_zero(self.y_sine2_amplitude),
+                frequency2: f64_or_zero(self.y_sine2_frequency),
+                phase2: f64_or_zero(self.y_sine2_phase),
             },
         };
-        (config, status.ok)
+        (config, ok)
     }
-}
-
-/// The reads C ORs into `computeImage`'s status.
-struct StatusReads<'a> {
-    handle: &'a PortHandle,
-    ok: bool,
-}
-
-impl StatusReads<'_> {
-    async fn i32(&mut self, reason: usize) -> i32 {
-        self.handle.read_int32(reason, 0).await.unwrap_or_else(|_| {
-            self.ok = false;
-            0
-        })
-    }
-}
-
-async fn i32_or_zero(handle: &PortHandle, reason: usize) -> i32 {
-    handle.read_int32(reason, 0).await.unwrap_or(0)
-}
-
-async fn f64_or_zero(handle: &PortHandle, reason: usize) -> f64 {
-    handle.read_float64(reason, 0).await.unwrap_or(0.0)
 }
 
 #[cfg(test)]

@@ -2,21 +2,17 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use epics_rs::asyn::param::ParamValue;
 use epics_rs::asyn::port_handle::PortHandle;
-use epics_rs::asyn::request::ParamSetValue;
 use epics_rs::asyn::trace::TraceMask;
 
-use epics_rs::ad_core::driver::{ADStatus, ImageMode};
-use epics_rs::ad_core::ndarray_pool::{DriverPool, PublishedArray};
-use epics_rs::ad_core::params::ADBaseParams;
+use epics_rs::ad_core::driver::{ADDriver, ADStatus, ImageMode};
+use epics_rs::ad_core::ndarray_pool::DriverPool;
 use epics_rs::ad_core::plugin::channel::ArrayPublisher;
 use epics_rs::ad_core::runtime as rt;
 
-use crate::image::{Layout, SimEngine};
-use crate::params::SimParams;
+use crate::driver::SimDetector;
+use crate::image::{Layout, SimConfig, SimEngine};
 use crate::rng::Rng;
-use crate::shutter::{ShutterOp, shutter_op};
 use crate::types::Signal;
 
 /// `MIN_DELAY` (simDetector.cpp:30) — the exposure wait is never zero, so the
@@ -29,8 +25,6 @@ pub(crate) struct SimTaskContext {
     pub handle: PortHandle,
     pub publisher: ArrayPublisher,
     pub pool: DriverPool,
-    pub ad: ADBaseParams,
-    pub sim: SimParams,
 }
 
 pub(crate) fn start_sim_task(ctx: SimTaskContext) -> std::thread::JoinHandle<()> {
@@ -58,131 +52,220 @@ async fn wait_for_stop(rx: &mut rt::CommandReceiver<Signal>, delay: f64) -> Wait
     }
 }
 
-async fn notify(handle: &PortHandle, updates: Vec<ParamSetValue>) {
-    let _ = handle.set_params_and_notify(0, updates).await;
+/// What simTask reads at the top of a frame (simDetector.cpp:761-768) and
+/// `computeImage` reads before it computes (:524-536), under the lock C
+/// holds from the top of the frame to the exposure wait.
+struct FrameStart {
+    image_mode: ImageMode,
+    acquire_time: f64,
+    acquire_period: f64,
+    config: SimConfig,
+    read_ok: bool,
+    reset: bool,
 }
 
-fn int32(reason: usize, value: i32) -> ParamSetValue {
-    ParamSetValue::new(reason, 0, ParamValue::Int32(value))
+/// The frame simTask reads out (simDetector.cpp:806-822).
+struct Readout {
+    image_counter: i32,
+    num_images: i32,
+    num_images_counter: i32,
+    array_callbacks: bool,
+    stamp: SystemTime,
 }
 
-fn octet(reason: usize, value: &str) -> ParamSetValue {
-    ParamSetValue::new(reason, 0, ParamValue::Octet(value.as_bytes().into()))
-}
-
-impl SimTaskContext {
-    async fn read_i32(&self, reason: usize) -> i32 {
-        self.handle.read_int32(reason, 0).await.unwrap_or(0)
+/// simTask's stretches under the driver lock, on the driver's own params as
+/// C's get/set calls are. C ignores every status here but `computeImage`'s.
+impl SimDetector {
+    /// simDetector.cpp:755-756; the first frame's callbacks post them.
+    fn start_acquisition(&mut self) {
+        let p = self.ad.params;
+        let base = &mut self.ad.port_base;
+        let _ = base.set_string_param(p.status_message, 0, "Acquiring data");
+        let _ = base.set_int32_param(p.num_images_counter, 0, 0);
     }
 
-    /// `simDetector::setShutter` reimplemented over the parameter port, because
-    /// the task thread holds no `&mut SimDetector`.
-    async fn set_shutter(&self, open: bool) {
-        let mode = self.read_i32(self.ad.shutter_mode).await;
-        match shutter_op(mode, open) {
-            ShutterOp::Nothing => {}
-            ShutterOp::DetectorStatus(v) => {
-                notify(&self.handle, vec![int32(self.ad.shutter_status, v)]).await;
+    /// simDetector.cpp:761-774, then `computeImage` up to its compute
+    /// (:524-597), whose geometry fixes the next callbacks post.
+    fn begin_frame(&mut self) -> FrameStart {
+        let p = self.ad.params;
+        let base = &mut self.ad.port_base;
+        let image_mode = ImageMode::from_i32(base.get_int32_param(p.image_mode, 0).unwrap_or(0));
+        let acquire_time = base.get_float64_param(p.acquire_time, 0).unwrap_or(0.0);
+        let acquire_period = base.get_float64_param(p.acquire_period, 0).unwrap_or(0.0);
+        let _ = base.set_int32_param(p.status, 0, ADStatus::Acquire as i32);
+        self.set_shutter(true);
+        let _ = self.ad.port_base.call_param_callbacks(0);
+
+        let base = &mut self.ad.port_base;
+        let (mut config, read_ok) = self.sim.read_config(base, &p);
+        // "Make sure parameters are consistent, fix them if they are not".
+        let before = config.geometry;
+        config.geometry.clamp();
+        let g = config.geometry;
+        for (changed, reason, value) in [
+            (g.min_x != before.min_x, p.min_x, g.min_x),
+            (g.min_y != before.min_y, p.min_y, g.min_y),
+            (g.size_x != before.size_x, p.size_x, g.size_x),
+            (g.size_y != before.size_y, p.size_y, g.size_y),
+            (g.bin_x != before.bin_x, p.bin_x, g.bin_x),
+            (g.bin_y != before.bin_y, p.bin_y, g.bin_y),
+        ] {
+            if changed {
+                let _ = base.set_int32_param(reason, 0, value);
             }
-            ShutterOp::EpicsControl(v) => {
-                let open_delay = self
-                    .handle
-                    .read_float64(self.ad.shutter_open_delay, 0)
-                    .await
-                    .unwrap_or(0.0);
-                let close_delay = self
-                    .handle
-                    .read_float64(self.ad.shutter_close_delay, 0)
-                    .await
-                    .unwrap_or(0.0);
-                notify(&self.handle, vec![int32(self.ad.shutter_control_epics, v)]).await;
-                // `ADDriver::setShutter`: epicsThreadSleep(openDelay - closeDelay).
-                let delay = open_delay - close_delay;
-                if delay > 0.0 {
-                    rt::sleep(Duration::from_secs_f64(delay)).await;
-                }
-            }
+        }
+        let reset = base.get_int32_param(self.sim.reset_image, 0).unwrap_or(0) != 0;
+        FrameStart {
+            image_mode,
+            acquire_time,
+            acquire_period,
+            config,
+            read_ok,
+            reset,
         }
     }
 
-    /// The `ADStatus` written when a stop event lands mid-wait
-    /// (simDetector.cpp:790-796 and 872-878).
-    async fn stopped_status(&self, image_mode: ImageMode) {
+    /// `computeImage`'s sets after the new image (simDetector.cpp:709-717),
+    /// posted by the next callbacks; false is its "error setting parameters".
+    fn image_done(&mut self, array_size: i32, size_x: i32, size_y: i32) -> bool {
+        let p = self.ad.params;
+        let base = &mut self.ad.port_base;
+        [
+            (p.base.array_size, array_size),
+            (p.base.array_size_x, size_x),
+            (p.base.array_size_y, size_y),
+            (self.sim.reset_image, 0),
+        ]
+        .into_iter()
+        .fold(true, |ok, (reason, value)| {
+            base.set_int32_param(reason, 0, value).is_ok() && ok
+        })
+    }
+
+    /// Not C: a failed `computeImage` ends the acquisition
+    /// (doc/upstream-c-defects.md #2).
+    fn compute_failed(&mut self) {
+        let p = self.ad.params;
+        let base = &mut self.ad.port_base;
+        let _ = base.set_int32_param(p.status, 0, ADStatus::Error as i32);
+        let _ = base.set_string_param(p.status_message, 0, "Image computation failed");
+        let _ = base.call_param_callbacks(0);
+        self.set_shutter(false);
+        let _ = self.ad.port_base.set_int32_param(p.acquire, 0, 0);
+        let _ = self.ad.port_base.call_param_callbacks(0);
+    }
+
+    /// The `ADStatus` a stop landing mid-wait leaves (simDetector.cpp:792-800
+    /// and 871-879).
+    fn stopped(&mut self, image_mode: ImageMode) {
         let status = if image_mode == ImageMode::Continuous {
             ADStatus::Idle
         } else {
             ADStatus::Aborted
         };
-        notify(&self.handle, vec![int32(self.ad.status, status as i32)]).await;
+        let p = self.ad.params;
+        let _ = self
+            .ad
+            .port_base
+            .set_int32_param(p.status, 0, status as i32);
+        let _ = self.ad.port_base.call_param_callbacks(0);
     }
 
-    /// The task ending the acquisition (C `setIntegerParam(ADAcquire, 0)`);
-    /// ADAcquireBusy follows that store, WaitForPlugins included
-    /// (asynNDArrayDriver.cpp:636-663).
-    async fn end_acquisition(&self) {
-        notify(&self.handle, vec![int32(self.ad.acquire, 0)]).await;
+    /// After the exposure wait (simDetector.cpp:791-825); `None` when a stop
+    /// ended it, `writeInt32` having already stored ADAcquire=0.
+    fn read_out(&mut self, stopped: bool, image_mode: ImageMode) -> Option<Readout> {
+        if stopped {
+            self.stopped(image_mode);
+        }
+        self.set_shutter(false);
+        if stopped {
+            return None;
+        }
+        let p = self.ad.params;
+        let base = &mut self.ad.port_base;
+        let _ = base.set_int32_param(p.status, 0, ADStatus::Readout as i32);
+        let _ = base.call_param_callbacks(0);
+        let image_counter = base.get_int32_param(p.base.array_counter, 0).unwrap_or(0) + 1;
+        let num_images = base.get_int32_param(p.num_images, 0).unwrap_or(0);
+        let num_images_counter = base.get_int32_param(p.num_images_counter, 0).unwrap_or(0) + 1;
+        let array_callbacks = base.get_int32_param(p.base.array_callbacks, 0).unwrap_or(0) != 0;
+        let _ = base.set_int32_param(p.base.array_counter, 0, image_counter);
+        let _ = base.set_int32_param(p.num_images_counter, 0, num_images_counter);
+        // `updateTimeStamps` only stamps the NDArray; C's simDetector never
+        // writes the NDTimeStamp / NDEpicsTSSec parameters.
+        let stamp = base.update_time_stamp();
+        Some(Readout {
+            image_counter,
+            num_images,
+            num_images_counter,
+            array_callbacks,
+            stamp,
+        })
     }
 
-    /// `simDetector::computeImage` (simDetector.cpp:505-718).
+    /// The end of a read-out frame (simDetector.cpp:838-867): the period
+    /// wait still owed, if any.
+    fn end_frame(&mut self, done: bool, start_time: Instant, acquire_period: f64) -> Option<f64> {
+        let p = self.ad.params;
+        let base = &mut self.ad.port_base;
+        if done {
+            let _ = base.set_string_param(p.status_message, 0, "Waiting for acquisition");
+            let _ = base.set_int32_param(p.status, 0, ADStatus::Idle as i32);
+            let _ = base.call_param_callbacks(0);
+            let _ = base.set_int32_param(p.acquire, 0, 0);
+        }
+        let _ = base.call_param_callbacks(0);
+        if done {
+            return None;
+        }
+        let delay = acquire_period - start_time.elapsed().as_secs_f64();
+        if delay < 0.0 {
+            return None;
+        }
+        let _ = base.set_int32_param(p.status, 0, ADStatus::Waiting as i32);
+        let _ = base.call_param_callbacks(0);
+        Some(delay)
+    }
+}
+
+impl SimTaskContext {
+    /// C `lock()` … `unlock()` around `f`, which runs on the driver on this
+    /// thread. `None` once the port is gone.
+    fn locked<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut SimDetector) -> R + Send + 'static,
+    ) -> Option<R> {
+        self.handle.with_driver_blocking::<SimDetector, R>(f).ok()
+    }
+
+    fn trace_error(&self, message: &str) {
+        self.handle.trace().output_device(
+            self.handle.port_name(),
+            Some(0),
+            0,
+            TraceMask::ERROR,
+            message,
+        );
+    }
+
+    /// `simDetector::computeImage` from its compute on (simDetector.cpp:599-717).
     /// The error is the text of `computeImage`'s own asynPrint.
-    async fn compute_image(&self, engine: &mut SimEngine) -> Result<PublishedArray, &'static str> {
-        let (mut cfg, read_ok) = self.sim.read_config(&self.handle, &self.ad).await;
-        if !read_ok {
-            self.handle.trace().output_device(
-                self.handle.port_name(),
-                Some(0),
-                0,
-                TraceMask::ERROR,
-                "simDetector:computeImage: error getting parameters\n",
-            );
-        }
-
-        // "Make sure parameters are consistent, fix them if they are not" — and
-        // write the corrections back, as C does with setIntegerParam.
-        let before = cfg.geometry;
-        cfg.geometry.clamp();
-        let g = cfg.geometry;
-        let mut updates = Vec::new();
-        for (changed, reason, value) in [
-            (g.min_x != before.min_x, self.ad.min_x, g.min_x),
-            (g.min_y != before.min_y, self.ad.min_y, g.min_y),
-            (g.size_x != before.size_x, self.ad.size_x, g.size_x),
-            (g.size_y != before.size_y, self.ad.size_y, g.size_y),
-            (g.bin_x != before.bin_x, self.ad.bin_x, g.bin_x),
-            (g.bin_y != before.bin_y, self.ad.bin_y, g.bin_y),
-        ] {
-            if changed {
-                updates.push(int32(reason, value));
-            }
-        }
-
-        let reset = self.read_i32(self.sim.reset_image).await != 0;
-        let image = engine.compute_image(&cfg, &self.pool, reset)?;
-
-        let layout = Layout::for_color_mode(cfg.color_mode);
+    fn compute_image(
+        &self,
+        engine: &mut SimEngine,
+        frame: &FrameStart,
+    ) -> Result<epics_rs::ad_core::ndarray_pool::PublishedArray, &'static str> {
+        let image = engine.compute_image(&frame.config, &self.pool, frame.reset)?;
+        let layout = Layout::for_color_mode(frame.config.color_mode);
         let elements: usize = image.dims.iter().map(|d| d.size).product();
-        let total_bytes = elements * cfg.data_type.element_size();
-        updates.extend([
-            int32(
-                self.ad.base.array_size,
-                i32::try_from(total_bytes).unwrap_or(i32::MAX),
-            ),
-            int32(
-                self.ad.base.array_size_x,
-                image.dims[layout.x_dim].size as i32,
-            ),
-            int32(
-                self.ad.base.array_size_y,
-                image.dims[layout.y_dim].size as i32,
-            ),
-            int32(self.sim.reset_image, 0),
-        ]);
-        self.handle
-            .set_params_and_notify(0, updates)
-            .await
-            .map_err(|_| "error setting parameters")?;
-
-        Ok(image)
+        let total_bytes = elements * frame.config.data_type.element_size();
+        let array_size = i32::try_from(total_bytes).unwrap_or(i32::MAX);
+        let size_x = image.dims[layout.x_dim].size as i32;
+        let size_y = image.dims[layout.y_dim].size as i32;
+        match self.locked(move |det| det.image_done(array_size, size_x, size_y)) {
+            Some(true) => Ok(image),
+            _ => Err("error setting parameters"),
+        }
     }
 }
 
@@ -197,38 +280,21 @@ async fn sim_task(mut ctx: SimTaskContext) {
                 return;
             }
             acquire = true;
-            notify(
-                &ctx.handle,
-                vec![
-                    octet(ctx.ad.status_message, "Acquiring data"),
-                    int32(ctx.ad.num_images_counter, 0),
-                ],
-            )
-            .await;
+            if ctx.locked(SimDetector::start_acquisition).is_none() {
+                return;
+            }
         }
 
         let start_time = Instant::now();
-        let image_mode = ImageMode::from_i32(ctx.read_i32(ctx.ad.image_mode).await);
-        let acquire_time = ctx
-            .handle
-            .read_float64(ctx.ad.acquire_time, 0)
-            .await
-            .unwrap_or(0.0);
-        let acquire_period = ctx
-            .handle
-            .read_float64(ctx.ad.acquire_period, 0)
-            .await
-            .unwrap_or(0.0);
-
-        notify(
-            &ctx.handle,
-            vec![int32(ctx.ad.status, ADStatus::Acquire as i32)],
-        )
-        .await;
-        ctx.set_shutter(true).await;
+        let Some(frame) = ctx.locked(SimDetector::begin_frame) else {
+            return;
+        };
+        if !frame.read_ok {
+            ctx.trace_error("simDetector:computeImage: error getting parameters\n");
+        }
 
         // It stays in pArrays[0] through the exposure wait.
-        let image = match ctx.compute_image(&mut engine).await {
+        let image = match ctx.compute_image(&mut engine, &frame) {
             Ok(image) => image,
             Err(e) => {
                 // FIXED (doc/upstream-c-defects.md #2): upstream does
@@ -237,78 +303,37 @@ async fn sim_task(mut ctx: SimTaskContext) {
                 // task hot, recomputing with no delay. Instead report the failure
                 // via ADStatusError and end the acquisition, so the task returns
                 // to waiting for the next start event rather than busy-looping.
-                ctx.handle.trace().output_device(
-                    ctx.handle.port_name(),
-                    Some(0),
-                    0,
-                    TraceMask::ERROR,
-                    &format!("simDetector:computeImage: {e}\n"),
-                );
-                notify(
-                    &ctx.handle,
-                    vec![
-                        int32(ctx.ad.status, ADStatus::Error as i32),
-                        octet(ctx.ad.status_message, "Image computation failed"),
-                    ],
-                )
-                .await;
-                ctx.set_shutter(false).await;
+                ctx.trace_error(&format!("simDetector:computeImage: {e}\n"));
                 acquire = false;
-                ctx.end_acquisition().await;
+                if ctx.locked(SimDetector::compute_failed).is_none() {
+                    return;
+                }
                 continue;
             }
         };
 
         // Simulate being busy during the exposure.
-        let mut delay = acquire_time - start_time.elapsed().as_secs_f64();
+        let mut delay = frame.acquire_time - start_time.elapsed().as_secs_f64();
         if delay <= 0.0 {
             delay = MIN_DELAY;
         }
-        match wait_for_stop(&mut ctx.stop_rx, delay).await {
+        let stopped = match wait_for_stop(&mut ctx.stop_rx, delay).await {
             Wait::Shutdown => return,
-            Wait::Stopped => {
-                acquire = false;
-                ctx.stopped_status(image_mode).await;
-            }
-            Wait::TimedOut => {}
-        }
-
-        ctx.set_shutter(false).await;
-
-        if !acquire {
-            // `writeInt32` already stored ADAcquire=0.
+            Wait::Stopped => true,
+            Wait::TimedOut => false,
+        };
+        let image_mode = frame.image_mode;
+        let Some(readout) = ctx.locked(move |det| det.read_out(stopped, image_mode)) else {
+            return;
+        };
+        let Some(readout) = readout else {
+            acquire = false;
             continue;
-        }
+        };
 
-        notify(
-            &ctx.handle,
-            vec![int32(ctx.ad.status, ADStatus::Readout as i32)],
-        )
-        .await;
-
-        let image_counter = ctx.read_i32(ctx.ad.base.array_counter).await + 1;
-        let num_images = ctx.read_i32(ctx.ad.num_images).await;
-        let num_images_counter = ctx.read_i32(ctx.ad.num_images_counter).await + 1;
-        let array_callbacks = ctx.read_i32(ctx.ad.base.array_callbacks).await != 0;
-        notify(
-            &ctx.handle,
-            vec![
-                int32(ctx.ad.base.array_counter, image_counter),
-                int32(ctx.ad.num_images_counter, num_images_counter),
-            ],
-        )
-        .await;
-
-        // `updateTimeStamps` only stamps the NDArray; C's simDetector never
-        // writes the NDTimeStamp / NDEpicsTSSec parameters.
-        let stamp = ctx
-            .handle
-            .update_time_stamp()
-            .await
-            .unwrap_or_else(|_| SystemTime::now())
-            .into();
         // C getAttributes (simDetector.cpp:828) ignores its status.
         let attributes = ctx.pool.owner().evaluate_attributes().await.ok().flatten();
+        let (image_counter, stamp) = (readout.image_counter, readout.stamp.into());
         // simTask stamps pArrays[0] in place (simDetector.cpp:824-828).
         let Ok(image) = ctx.pool.owner().refill(0, image, |image| {
             image.set_unique_id(image_counter);
@@ -320,43 +345,35 @@ async fn sim_task(mut ctx: SimTaskContext) {
             continue;
         };
 
-        if array_callbacks {
+        if readout.array_callbacks {
             ctx.publisher.publish(image).await;
         }
 
         // See if acquisition is done.
-        if image_mode == ImageMode::Single
-            || (image_mode == ImageMode::Multiple && num_images_counter >= num_images)
-        {
-            notify(
-                &ctx.handle,
-                vec![
-                    octet(ctx.ad.status_message, "Waiting for acquisition"),
-                    int32(ctx.ad.status, ADStatus::Idle as i32),
-                ],
-            )
-            .await;
+        let done = image_mode == ImageMode::Single
+            || (image_mode == ImageMode::Multiple
+                && readout.num_images_counter >= readout.num_images);
+        if done {
             acquire = false;
-            ctx.end_acquisition().await;
         }
+        let acquire_period = frame.acquire_period;
+        let Some(period_wait) =
+            ctx.locked(move |det| det.end_frame(done, start_time, acquire_period))
+        else {
+            return;
+        };
 
         // Sleep for the acquire period minus the elapsed time.
-        if acquire {
-            let delay = acquire_period - start_time.elapsed().as_secs_f64();
-            if delay >= 0.0 {
-                notify(
-                    &ctx.handle,
-                    vec![int32(ctx.ad.status, ADStatus::Waiting as i32)],
-                )
-                .await;
-                match wait_for_stop(&mut ctx.stop_rx, delay).await {
-                    Wait::Shutdown => return,
-                    Wait::Stopped => {
-                        acquire = false;
-                        ctx.stopped_status(image_mode).await;
+        if let Some(delay) = period_wait {
+            match wait_for_stop(&mut ctx.stop_rx, delay).await {
+                Wait::Shutdown => return,
+                Wait::Stopped => {
+                    acquire = false;
+                    if ctx.locked(move |det| det.stopped(image_mode)).is_none() {
+                        return;
                     }
-                    Wait::TimedOut => {}
                 }
+                Wait::TimedOut => {}
             }
         }
     }
