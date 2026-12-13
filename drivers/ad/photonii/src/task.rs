@@ -439,6 +439,12 @@ async fn publish_frame(
     // C stamped every frame of an acquisition with the acquisition's start
     // time, not the frame's; keep that, it is the exposure start.
     frame.set_time_stamp(start_ts.as_f64());
+    // C getAttributes (PhotonII.cpp:438) ignores its status.
+    let _ = ctx
+        .pool
+        .owner()
+        .get_attributes(frame.attributes_mut())
+        .await;
 
     // C stores no array size, type or time-stamp param per frame; the
     // constructor's values stand (PhotonII.cpp:398-440).
@@ -665,6 +671,77 @@ mod tests {
         .unwrap();
         let _ = std::fs::remove_file(&path);
         assert!(rx.recv().unwrap());
+    }
+
+    /// C `getAttributes` on each frame before its callback (PhotonII.cpp:438).
+    #[test]
+    fn a_frame_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+
+        let (mut ctx, _listener) = silent_ctx("PII_ATTRS");
+        let mut output = NDArrayOutput::new();
+        let (sink, mut frames) = ndarray_channel("PII_ATTRS_SINK", 1);
+        output.add(sink);
+        ctx.output = ArrayPublisher::new(Arc::new(parking_lot::Mutex::new(output)));
+        let handle = ctx.handle.clone();
+        let owner = ctx.pool.owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="PII:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+        </Attributes>"#;
+        let file_param = ctx.ad_params.base.attributes_file;
+        handle
+            .submit_blocking(
+                epics_rs::asyn::request::RequestOp::OctetWrite {
+                    data: xml.as_bytes().to_vec(),
+                },
+                epics_rs::asyn::user::AsynUser::new(file_param).with_addr(0),
+            )
+            .unwrap();
+        handle
+            .write_int32_blocking(ctx.ad_params.base.array_counter, 0, 7)
+            .unwrap();
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+
+        let path = std::env::temp_dir().join(format!("pii-attrs-{}.raw", std::process::id()));
+        std::fs::write(&path, vec![0u8; raw::frame_bytes()]).unwrap();
+        let file = path.to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        rt::run_thread_named(
+            "PhotonIIDetTask",
+            rt::ThreadPriority::Medium,
+            rt::StackSizeClass::Medium,
+            move || async move {
+                let start = SystemTime::now() - Duration::from_secs(5);
+                let outcome =
+                    publish_frame(&ctx, &setup(0.0), &file, start, EpicsTimestamp::now(), 7).await;
+                let _ = tx.send(outcome.is_ok());
+            },
+        )
+        .join()
+        .unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(rx.recv().unwrap());
+        let frame = frames.blocking_recv().expect("the frame is published");
+        let value = |name| frame.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Counter"), Some(NDAttrValue::Int32(7)));
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
     }
 
     /// PhotonIITask stores no array size, dimension, colour, type or time

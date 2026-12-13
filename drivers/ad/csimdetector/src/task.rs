@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use epics_rs::asyn::param::ParamValue;
 use epics_rs::asyn::port_handle::PortHandle;
-use epics_rs::asyn::request::ParamSetValue;
+use epics_rs::asyn::request::{ParamSetValue, RequestOp};
+use epics_rs::asyn::user::AsynUser;
 
 use epics_rs::ad_core::error::ADResult;
 use epics_rs::ad_core::ndarray::{NDArray, NDDimension};
@@ -160,16 +161,25 @@ async fn sim_task(mut ctx: CSimTaskContext) {
             .await
             .unwrap_or_else(|_| SystemTime::now())
             .into();
-        // DEVIATION: C calls `getAttributes(pImage->pAttributeList)` here. The
-        // `NDAttributesFile` machinery lives in `NDArrayDriverBase`, which this
-        // driver cannot use (it hardcodes `max_addr = 1`), so no attributes are
-        // attached.
+        // C stores NDArrayCounter before getAttributes reads it and posts it
+        // with callParamCallbacks(0) below (ADCSimDetector.cpp:309-317).
+        let _ = ctx.handle.submit_unanswered(
+            RequestOp::SetParams {
+                updates: vec![int32(ctx.nd.array_counter, 0, array_counter)],
+            },
+            AsynUser::new(0).with_addr(0),
+        );
+        // C getAttributes ignores its status.
+        let attributes = ctx.pool.owner().evaluate_attributes().await.ok().flatten();
 
-        // Stamped in place in pArrays[0] (ADCSimDetector.cpp:307-313).
+        // Stamped in place in pArrays[0] (ADCSimDetector.cpp:307-317).
         let Ok(image) = ctx.pool.owner().refill(0, image, |image| {
             image.set_unique_id(id);
             image.set_time_stamp(time_stamp);
             image.set_timestamp(timestamp);
+            if let Some(attributes) = &attributes {
+                image.attributes_mut().copy_from(attributes);
+            }
         }) else {
             continue;
         };

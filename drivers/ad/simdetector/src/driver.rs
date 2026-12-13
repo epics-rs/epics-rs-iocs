@@ -828,6 +828,56 @@ mod tests {
         std::mem::forget(rt);
     }
 
+    /// C `getAttributes` before the callbacks (simDetector.cpp:828), after
+    /// NDArrayCounter was bumped.
+    #[test]
+    fn a_frame_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use epics_rs::asyn::request::RequestOp;
+
+        let rt = single_image_detector("SIM_ATTRS", 1);
+        let (tx, mut rx) = ndarray_channel("SIM_ATTRS_SINK", 8);
+        rt.connect_downstream(tx);
+        let (h, ad) = (rt.runtime_handle.port_handle(), rt.ad_params);
+        let owner = rt.pool().owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="SIM:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+        </Attributes>"#;
+        h.submit_blocking(
+            RequestOp::OctetWrite {
+                data: xml.as_bytes().to_vec(),
+            },
+            AsynUser::new(ad.base.attributes_file).with_addr(0),
+        )
+        .unwrap();
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+        let frame = rx.blocking_recv().expect("frame");
+        let value = |name| frame.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Counter"), Some(NDAttrValue::Int32(frame.unique_id)));
+        assert_eq!(frame.unique_id, 1);
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+        std::mem::forget(rt);
+    }
+
     /// C keeps the last image in pArrays[0] until just before the next
     /// convert (simDetector.cpp:696-700), published or not.
     #[test]

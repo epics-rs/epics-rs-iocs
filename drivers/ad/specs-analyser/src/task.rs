@@ -610,6 +610,14 @@ impl Task {
             frame.set_unique_id(array_counter);
             frame.set_time_stamp(acq_start_epoch);
             frame.set_timestamp(EpicsTimestamp::now());
+            // C getAttributes (specsAnalyser.cpp:664) ignores its status.
+            let owner = self.w.pool.owner().clone();
+            if let Ok(Some(fresh)) = self.driver(move |d| {
+                let mut attributes = owner.attributes().lock();
+                (!attributes.list.is_empty()).then(|| attributes.update(&d.ad.port_base))
+            }) {
+                frame.attributes_mut().copy_from(&fresh);
+            }
             // C unlock() … lock() around doCallbacksGenericPointer
             // (specsAnalyser.cpp:664-667); the publish awaits, so the hold is
             // dropped and retaken rather than lent to a closure.

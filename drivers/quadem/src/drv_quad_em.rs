@@ -1277,6 +1277,21 @@ async fn do_data_callbacks(ctx: &CallbackContext, num_read: usize) -> bool {
         .await
         .unwrap_or_else(|_| std::time::SystemTime::now())
         .into();
+    // C stores NumAveraged and NDArrayCounter before getAttributes reads them
+    // (drvQuadEM.cpp:327-331) and posts them after the callbacks.
+    let _ = ctx.handle.submit_unanswered(
+        RequestOp::SetParams {
+            updates: vec![
+                ParamSetValue::new(
+                    ctx.params.num_averaged,
+                    0,
+                    ParamValue::Int32(num_read as i32),
+                ),
+                ParamSetValue::new(ctx.nd_params.array_counter, 0, ParamValue::Int32(counter)),
+            ],
+        },
+        AsynUser::new(0).with_addr(0),
+    );
 
     // Address 11: the whole [QE_MAX_DATA, numRead] array, sample-major on disk
     // exactly as the C++ ring layout.
@@ -1301,6 +1316,12 @@ async fn do_data_callbacks(ctx: &CallbackContext, num_read: usize) -> bool {
         }
         frame.set_unique_id(counter);
         frame.update_time_stamps(epics_ts);
+        // C getAttributes (drvQuadEM.cpp:337, :354) ignores its status.
+        let _ = ctx
+            .pool
+            .owner()
+            .get_attributes(frame.attributes_mut())
+            .await;
         ArrayPublisher::new(ctx.outputs[QE_ADDR_ALL].clone())
             .publish(all)
             .await;
@@ -1324,6 +1345,11 @@ async fn do_data_callbacks(ctx: &CallbackContext, num_read: usize) -> bool {
         }
         frame.set_unique_id(counter);
         frame.update_time_stamps(epics_ts);
+        let _ = ctx
+            .pool
+            .owner()
+            .get_attributes(frame.attributes_mut())
+            .await;
         ArrayPublisher::new(ctx.outputs[item].clone())
             .publish(single)
             .await;

@@ -924,6 +924,138 @@ mod tests {
         }
     }
 
+    /// A camserver that answers OK to everything and, on an exposure, writes
+    /// a 2x1 Gray32 TIFF to the file the command names.
+    struct TiffCamserver {
+        base: PortDriverBase,
+    }
+
+    impl PortDriver for TiffCamserver {
+        fn base(&self) -> &PortDriverBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut PortDriverBase {
+            &mut self.base
+        }
+        fn io_write_octet(&mut self, _user: &mut AsynUser, data: &[u8]) -> AsynResult<usize> {
+            let cmd = String::from_utf8_lossy(data);
+            if let Some(file) = cmd.strip_prefix("Exposure ") {
+                let file = std::fs::File::create(file.trim()).unwrap();
+                tiff::encoder::TiffEncoder::new(file)
+                    .unwrap()
+                    .write_image::<tiff::encoder::colortype::Gray32>(2, 1, &[3, 4])
+                    .unwrap();
+            }
+            Ok(data.len())
+        }
+        fn io_read_octet(
+            &mut self,
+            _user: &AsynUser,
+            buf: &mut [u8],
+        ) -> epics_rs::asyn::interpose::OctetReadResult {
+            use epics_rs::asyn::interpose::{EomReason, OctetReadResult};
+            let reply = b"7 OK";
+            buf[..reply.len()].copy_from_slice(reply);
+            OctetReadResult::ok(reply.len(), EomReason::EOS)
+        }
+    }
+
+    /// C `getAttributes` on each image before its callback, after
+    /// NDArrayCounter was stored (pilatusDetector.cpp:1206-1230).
+    #[test]
+    fn an_image_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use epics_rs::asyn::manager::{PortManager, claim_port_driver};
+        use epics_rs::asyn::port::PortFlags;
+        use epics_rs::asyn::registry::{claim_port, open_owner};
+        use epics_rs::asyn::request::RequestOp;
+
+        let cam = "PILATUS_ATTRS_CAM";
+        let cam_rt = PortManager::new()
+            .register_port(
+                claim_port_driver(cam).unwrap(),
+                TiffCamserver {
+                    base: PortDriverBase::new(
+                        cam,
+                        1,
+                        PortFlags::default(),
+                        InterfaceMask::OCTET_TRANSPORT,
+                        InterfaceMask::OCTET,
+                    ),
+                },
+                &open_owner(),
+            )
+            .unwrap();
+        std::mem::forget(cam_rt);
+        let det =
+            create_pilatus_detector(&claim_port("PILATUS_ATTRS").unwrap(), cam, 2, 1, 0).unwrap();
+        let (sender, mut receiver) = ndarray_channel("PILATUS_ATTRS_SINK", 4);
+        det.connect_downstream(sender);
+        let h = det.port_handle().clone();
+        let (ad, p) = (det.ad_params, det.pilatus_params);
+        let dir = std::env::temp_dir().join(format!("pil-attrs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let octet = |reason, text: &str| {
+            h.submit_blocking(
+                RequestOp::OctetWrite {
+                    data: text.as_bytes().to_vec(),
+                },
+                AsynUser::new(reason).with_addr(0),
+            )
+            .unwrap();
+        };
+        octet(ad.base.file_path, &format!("{}/", dir.display()));
+        octet(ad.base.file_name, "img");
+        octet(ad.base.file_template, "%s%s_%3.3d.tif");
+        for (reason, value) in [
+            (ad.base.file_number, 1),
+            (ad.base.auto_increment, 0),
+            (ad.base.array_callbacks, 1),
+            (ad.image_mode, ImageMode::Single as i32),
+            (ad.num_images, 1),
+            (ad.num_exposures, 1),
+        ] {
+            h.write_int32_blocking(reason, 0, value).unwrap();
+        }
+        h.write_float64_blocking(ad.acquire_time, 0, 0.01).unwrap();
+        h.write_float64_blocking(p.image_file_tmot, 0, 5.0).unwrap();
+
+        let owner = det.pool().owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        octet(
+            ad.base.attributes_file,
+            r#"<Attributes>
+                <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+                <Attribute name="Pv" type="EPICS_PV" source="PIL:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+                <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+            </Attributes>"#,
+        );
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+        let image = receiver.blocking_recv().expect("the image");
+        let _ = std::fs::remove_dir_all(&dir);
+        let value = |name| image.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Counter"), Some(NDAttrValue::Int32(image.unique_id)));
+        assert_eq!(image.unique_id, 1);
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+        std::mem::forget(det);
+    }
+
     /// A camserver user on `port`.
     fn camserver(port: &str) -> Arc<SyncIOHandle> {
         Arc::new(SyncIOHandle::connect_port(port, 0, Duration::ZERO, InterfaceType::Octet).0)

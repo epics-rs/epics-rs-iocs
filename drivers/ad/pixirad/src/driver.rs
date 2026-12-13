@@ -1195,6 +1195,54 @@ mod tests {
         assert_eq!(t.arrays.pending(), 0);
     }
 
+    /// C `getAttributes` on each image before its callback, after
+    /// NDArrayCounter was stored (pixirad.cpp:1055-1067).
+    #[test]
+    fn an_image_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::asyn::request::RequestOp;
+
+        let mut t = DataTask::start("PIXI_ATTRS", 1 << 20);
+        let owner = t.pool.owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="PIXI:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+        </Attributes>"#;
+        t.handle
+            .submit_blocking(
+                RequestOp::OctetWrite {
+                    data: xml.as_bytes().to_vec(),
+                },
+                AsynUser::new(t.ad.base.attributes_file).with_addr(0),
+            )
+            .unwrap();
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+        t.handle
+            .write_int32_blocking(t.ad.base.array_callbacks, 0, 1)
+            .unwrap();
+        t.send_frame();
+        let image = t.arrays.blocking_recv().unwrap();
+        let value = |name| image.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Counter"), Some(NDAttrValue::Int32(image.unique_id)));
+        assert_eq!(image.unique_id, 1);
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+    }
+
     /// dataTask stores no array size, dimension or time-stamp param per
     /// image; the constructor's values stand (pixirad.cpp:1051-1079).
     #[test]

@@ -991,7 +991,7 @@ async fn parse_h5(s: &Arc<Shared>, data: &[u8]) -> Result<(), h5::Reported> {
         let array_callbacks = s.get_int(s.ad.base.array_callbacks).await != 0;
         let image = Image {
             array,
-            attributes: attrs,
+            attributes: OwnAttributes::AfterDriver(attrs),
             threshold_index: frame.threshold,
             timestamp: Some(timestamp),
         };
@@ -1408,7 +1408,7 @@ async fn stream_series(s: &Arc<Shared>, stream: &mut StreamApi) -> bool {
                 // those.
                 let image = Image {
                     array: frame.array,
-                    attributes: NDAttributeList::new(),
+                    attributes: OwnAttributes::BeforeDriver(NDAttributeList::new()),
                     threshold_index: 0,
                     timestamp: None,
                 };
@@ -1493,7 +1493,7 @@ async fn stream2_series(s: &Arc<Shared>, stream: &mut Stream2Api) -> bool {
             }
             let image = Image {
                 array: frame.array,
-                attributes,
+                attributes: OwnAttributes::BeforeDriver(attributes),
                 threshold_index: thresh,
                 timestamp: frame.timestamp,
             };
@@ -1537,7 +1537,7 @@ fn stamp(
 struct Image {
     /// Filled, SignedData already its type (see [`crate::pixels::frame_type`]).
     array: DriverArray,
-    attributes: NDAttributeList,
+    attributes: OwnAttributes,
     /// 0-based threshold index; picks `outputs.thresholds[i]`, which is C's
     /// asyn address `thresh + 1`.
     threshold_index: usize,
@@ -1545,6 +1545,15 @@ struct Image {
     /// STREAM_AS_TIMESTAMP_SOURCE is set, or parseH5File's own. `None` stamps
     /// the array now.
     timestamp: Option<EpicsTimestamp>,
+}
+
+/// An image's own attributes, by where C adds them against `getAttributes`;
+/// of two with one name, the later one stays.
+enum OwnAttributes {
+    /// stream2Api adds them before it (stream2Api.cpp:335-336).
+    BeforeDriver(NDAttributeList),
+    /// parseH5File adds them after it (eigerDetector.cpp:1885-1889).
+    AfterDriver(NDAttributeList),
 }
 
 /// C's `imageCounter` / `numImagesCounter` locals: each path reads them where
@@ -1585,6 +1594,19 @@ async fn prepare(s: &Arc<Shared>, image: Image, counters: &Counters) -> Publishe
     let timestamp = match timestamp {
         Some(ts) => ts,
         None => port_stamp(&s.handle).await,
+    };
+    // C getAttributes (eigerDetector.cpp:1547, :1885) ignores its status.
+    let driver = s.pool.owner().evaluate_attributes().await.ok().flatten();
+    let attributes = match (attributes, driver) {
+        (OwnAttributes::BeforeDriver(own) | OwnAttributes::AfterDriver(own), None) => own,
+        (OwnAttributes::BeforeDriver(mut own), Some(driver)) => {
+            own.copy_from(&driver);
+            own
+        }
+        (OwnAttributes::AfterDriver(own), Some(mut driver)) => {
+            driver.copy_from(&own);
+            driver
+        }
     };
     stamp(&mut array, attributes, unique_id, timestamp);
     array.share()
@@ -1717,7 +1739,7 @@ mod tests {
             .copy_from_slice(&[1, 2]);
         Image {
             array,
-            attributes: NDAttributeList::new(),
+            attributes: OwnAttributes::BeforeDriver(NDAttributeList::new()),
             threshold_index: 0,
             timestamp: None,
         }
@@ -1921,6 +1943,102 @@ mod tests {
         }
         assert_eq!(ids, [0, 1]);
         assert_eq!(s.get_int(s.ad.base.array_counter).await, 2);
+        std::mem::forget(runtime);
+    }
+
+    /// C `getAttributes` on each image before its callbacks: stream2 adds
+    /// its threshold attributes before it, parseH5File after it
+    /// (eigerDetector.cpp:1547, :1885-1889), so the file's ThresholdNumber
+    /// stays on the first and the driver's on the second.
+    #[tokio::test]
+    async fn an_image_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use epics_rs::asyn::registry::claim_port;
+        use epics_rs::asyn::runtime::config::RuntimeConfig;
+        use epics_rs::asyn::runtime::port::create_port_runtime;
+
+        let name = "EIGER_ATTRS";
+        let (signals, _receivers) = signals();
+        let cfg = crate::driver::EigerConfig {
+            port_name: name.to_string(),
+            api: ApiVersion::V1_6_0,
+            model: Model::Eiger1,
+            max_memory: 0,
+        };
+        let rest = RestApi::new("127.0.0.1", agreeable_detector());
+        let det = crate::driver::EigerDriver::new(cfg, rest, signals.clone()).expect("driver");
+        let (p, ad, ops, pool) = (det.p, det.ad.params, det.ops.clone(), det.ad.pool.clone());
+        let (runtime, _) =
+            create_port_runtime(&claim_port(name).unwrap(), det, RuntimeConfig::default())
+                .expect("runtime");
+        let outputs = Outputs::new();
+        let (tx, mut rx) = ndarray_channel("EIGER_ATTRS_SINK", 4);
+        outputs.main.lock().add(tx);
+        let s = shared(
+            ops,
+            runtime.port_handle().clone(),
+            p,
+            ad,
+            Model::Eiger1,
+            ApiVersion::V1_6_0,
+            "127.0.0.1".to_string(),
+            outputs,
+            pool,
+            &signals,
+        );
+        let owner = s.pool.owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="EIGER:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+            <Attribute name="ThresholdNumber" type="CONST" source="file"/>
+        </Attributes>"#;
+        s.handle
+            .write_octet(ad.base.attributes_file, 0, xml.as_bytes().to_vec())
+            .await
+            .unwrap();
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+
+        let threshold = || {
+            let mut own = NDAttributeList::new();
+            own.add(threshold_number_attr(7));
+            own
+        };
+        for (own, want) in [
+            (
+                OwnAttributes::BeforeDriver(threshold()),
+                NDAttrValue::String("file".into()),
+            ),
+            (
+                OwnAttributes::AfterDriver(threshold()),
+                NDAttrValue::Int32(7),
+            ),
+        ] {
+            let mut counters = Counters::read(&s).await;
+            let mut img = image(&s.pool);
+            img.attributes = own;
+            publish(&s, img, true, &mut counters).await;
+            let array = rx.recv().await.expect("array");
+            let value = |name| array.attributes.get(name).map(|a| a.value.clone());
+            assert_eq!(value("Counter"), Some(NDAttrValue::Int32(array.unique_id)));
+            assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+            assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+            assert_eq!(value("ThresholdNumber"), Some(want));
+        }
         std::mem::forget(runtime);
     }
 

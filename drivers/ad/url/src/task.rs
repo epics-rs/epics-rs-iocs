@@ -236,6 +236,17 @@ async fn acquire_one_image(
         )
         .await;
 
+    // C getAttributes, after the sizes and NDArrayCounter were stored
+    // (URLDriver.cpp:236-247); its status is ignored.
+    let attributes = ctx.pool.owner().evaluate_attributes().await.ok().flatten();
+    let Ok(array) = ctx.pool.owner().refill(0, array, |frame| {
+        if let Some(attributes) = &attributes {
+            frame.attributes_mut().copy_from(attributes);
+        }
+    }) else {
+        return Ok(());
+    };
+
     if array_callbacks {
         ctx.publisher.publish(array).await;
     }

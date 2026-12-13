@@ -144,3 +144,79 @@ async fn append_mode_publishes_a_growing_array_on_each_write() {
     assert_eq!(f64s(second.data()), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     assert_eq!(second.unique_id, 2, "NDArrayCounter increments per publish");
 }
+
+/// C doCallbacks calls getAttributes after storing NDArrayCounter, before the
+/// callback (NDDriverStdArrays.cpp:318-328); allocation's ColorMode stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_published_array_carries_the_attributes_file_set() {
+    use epics_rs::ad_core::attributes::NDAttrValue;
+
+    let rt = create_nd_std_arrays(
+        &epics_rs::asyn::registry::claim_port("NDSA_ATTRS").unwrap(),
+        0,
+        0,
+    )
+    .unwrap();
+    let handle = rt.port_handle().clone();
+    let (params, ndsa) = (rt.params, rt.ndsa);
+    let (sender, mut receiver) = ndarray_channel("NDSA_ATTRS_SINK", 8);
+    rt.connect_downstream(sender);
+
+    let owner = rt.pool().owner().clone();
+    owner
+        .attributes()
+        .lock()
+        .functions
+        .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+    let xml = r#"<Attributes>
+        <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+        <Attribute name="Pv" type="EPICS_PV" source="NDSA:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+        <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+    </Attributes>"#;
+    handle
+        .write_octet(params.base.attributes_file, 0, xml.as_bytes().to_vec())
+        .await
+        .unwrap();
+    owner
+        .attributes()
+        .lock()
+        .list
+        .get("Pv")
+        .and_then(|a| a.epics_pv_source())
+        .expect("EPICS_PV attribute loaded")
+        .cell()
+        .set(NDAttrValue::Float64(2.5));
+
+    handle
+        .write_int32(params.base.array_callbacks, 0, 1)
+        .await
+        .unwrap();
+    handle
+        .write_int32(params.base.data_type, 0, NDDataType::Float64 as u8 as i32)
+        .await
+        .unwrap();
+    handle
+        .write_int32(params.base.n_dimensions, 0, 1)
+        .await
+        .unwrap();
+    handle
+        .write_int32_array(params.base.array_dimensions, 0, vec![4])
+        .await
+        .unwrap();
+    handle.write_int32(params.acquire, 0, 1).await.unwrap();
+    handle
+        .write_float64_array(ndsa.array_data, 0, vec![1.0, 2.0, 3.0, 4.0])
+        .await
+        .unwrap();
+
+    let array = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("timed out waiting for the injected array")
+        .expect("output closed");
+    let value = |name| array.attributes.get(name).map(|a| a.value.clone());
+    assert_eq!(value("Counter"), Some(NDAttrValue::Int32(array.unique_id)));
+    assert_eq!(array.unique_id, 1);
+    assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+    assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+    assert!(value("ColorMode").is_some());
+}

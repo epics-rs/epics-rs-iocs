@@ -350,6 +350,13 @@ async fn publish_frame(
         ],
     )
     .await;
+    // C getAttributes, after the sizes were stored (PSL.cpp:555-614); its
+    // status is ignored.
+    let _ = ctx
+        .pool
+        .owner()
+        .get_attributes(array.fill().attributes_mut())
+        .await;
 
     ctx.output.publish(array).await;
 }
@@ -400,6 +407,91 @@ mod tests {
     use epics_rs::asyn::interfaces::InterfaceType;
     use epics_rs::asyn::registry::claim_port;
     use std::sync::atomic::AtomicBool;
+
+    /// C `getAttributes` on each frame before its callback, after the sizes
+    /// were stored; the driver's ColorMode stays (PSL.cpp:555-614).
+    #[test]
+    fn a_frame_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+
+        let server = || {
+            SyncIOHandle::connect_port("PSL_ATTRS_IP", 0, Duration::ZERO, InterfaceType::Octet).0
+        };
+        let det = create_psl_detector(&claim_port("PSL_ATTRS").unwrap(), server(), 0).unwrap();
+        let handle = det.port_handle().clone();
+        let (sink, mut arrays) = ndarray_channel("PSL_ATTRS_SINK", 4);
+        let mut output = NDArrayOutput::new();
+        output.add(sink);
+        let owner = det.pool().owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Width" type="PARAM" source="ARRAY_SIZE_X" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="PSL:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+        </Attributes>"#;
+        handle
+            .submit_blocking(
+                epics_rs::asyn::request::RequestOp::OctetWrite {
+                    data: xml.as_bytes().to_vec(),
+                },
+                epics_rs::asyn::user::AsynUser::new(det.ad_params.base.attributes_file)
+                    .with_addr(0),
+            )
+            .unwrap();
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+        let (_tx, commands) = rt::command_channel::<TaskCommand>(4);
+        let ctx = AcquisitionContext {
+            server: PslServer::new(server()),
+            handle: handle.clone(),
+            output: ArrayPublisher::new(Arc::new(parking_lot::Mutex::new(output))),
+            pool: det.pool().clone(),
+            ad_params: det.ad_params,
+            shared: Arc::new(SharedState {
+                stop_requested: AtomicBool::new(false),
+            }),
+            commands,
+        };
+        let header = ImageHeader {
+            data_type: NDDataType::UInt16,
+            color_mode: NDColorMode::Mono,
+            width: 2,
+            height: 1,
+            data_len: 4,
+            header_len: 0,
+        };
+        rt::run_thread_named(
+            "PSLDetTask",
+            rt::ThreadPriority::Medium,
+            rt::StackSizeClass::Medium,
+            move || async move {
+                publish_frame(&ctx, &header, vec![1, 0, 2, 0], 1).await;
+            },
+        )
+        .join()
+        .unwrap();
+        let array = arrays.blocking_recv().unwrap();
+        std::mem::forget(det);
+        let value = |name| array.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Width"), Some(NDAttrValue::Int32(2)));
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+        assert_eq!(
+            value("ColorMode"),
+            Some(NDAttrValue::Int32(NDColorMode::Mono as i32))
+        );
+    }
 
     /// PSL::readImage stores DataType and the array sizes per frame and no
     /// other array param (PSL.cpp:555-577, :603-618).

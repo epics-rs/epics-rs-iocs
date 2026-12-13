@@ -258,6 +258,58 @@ fn max_size_is_bis_4096() {
     assert_eq!(fixture.sync.read_int32(ad.max_size_y).unwrap(), 4096);
 }
 
+/// C `getAttributes` on each frame before its callback, after NDArrayCounter
+/// was stored (BISDetector.cpp:576-606).
+#[test]
+fn a_frame_carries_the_attributes_file_set() {
+    use epics_rs::ad_core::attributes::NDAttrValue;
+
+    let fixture = Fixture::new("APX_ATTRS");
+    let ad = fixture.detector.ad_params;
+    let owner = fixture.detector.pool().owner().clone();
+    owner
+        .attributes()
+        .lock()
+        .functions
+        .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+    let xml = r#"<Attributes>
+        <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+        <Attribute name="Pv" type="EPICS_PV" source="APX:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+        <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+    </Attributes>"#;
+    fixture
+        .sync
+        .write_octet(ad.base.attributes_file, xml.as_bytes())
+        .expect("attributes file");
+    owner
+        .attributes()
+        .lock()
+        .list
+        .get("Pv")
+        .and_then(|a| a.epics_pv_source())
+        .expect("EPICS_PV attribute loaded")
+        .cell()
+        .set(NDAttrValue::Float64(2.5));
+    fixture
+        .sync
+        .write_int32(ad.image_mode, ImageMode::Single as i32)
+        .expect("image mode");
+    fixture
+        .sync
+        .write_float64(ad.acquire_time, 0.05)
+        .expect("acquire time");
+
+    fixture.sync.write_int32(ad.acquire, 1).expect("acquire");
+    let array = fixture
+        .next_array(Duration::from_secs(20))
+        .expect("an array");
+    let value = |name| array.attributes.get(name).map(|a| a.value.clone());
+    assert_eq!(value("Counter"), Some(NDAttrValue::Int32(array.unique_id)));
+    assert_eq!(array.unique_id, 1);
+    assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+    assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+}
+
 #[test]
 fn one_scan_reaches_the_plugins() {
     let fixture = Fixture::new("APX_SCAN");

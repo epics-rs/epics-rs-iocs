@@ -210,3 +210,62 @@ async fn a_free_running_acquisition_never_leaves_parrays0_empty() {
         "{empty} of {samples} samples found pArrays[0] empty"
     );
 }
+
+/// C `getAttributes` on the 2-D array before its callback, after NDArrayCounter
+/// was stored (ADCSimDetector.cpp:309-317).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_2d_array_carries_the_attributes_file_set() {
+    use epics_rs::ad_core::attributes::NDAttrValue;
+
+    let rt = create_c_sim_detector(
+        &epics_rs::asyn::registry::claim_port("CSIM_ATTRS").unwrap(),
+        NUM_TIME_POINTS as i32,
+        NDDataType::Float64,
+        0,
+        0,
+    )
+    .unwrap();
+    let handle = rt.port_handle().clone();
+    let (sim, nd) = (rt.sim_params, rt.nd_params);
+    let (sender, mut receiver) = ndarray_channel("CSIM_ATTRS_SINK", 8);
+    rt.connect_downstream(0, sender);
+    for addr in 0..MAX_SIGNALS as i32 {
+        handle.write_float64(sim.period, addr, 1.0).await.unwrap();
+    }
+
+    let owner = rt.pool().owner().clone();
+    owner
+        .attributes()
+        .lock()
+        .functions
+        .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+    let xml = r#"<Attributes>
+        <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+        <Attribute name="Pv" type="EPICS_PV" source="CSIM:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+        <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+    </Attributes>"#;
+    handle
+        .write_octet(nd.attributes_file, 0, xml.as_bytes().to_vec())
+        .await
+        .unwrap();
+    owner
+        .attributes()
+        .lock()
+        .list
+        .get("Pv")
+        .and_then(|a| a.epics_pv_source())
+        .expect("EPICS_PV attribute loaded")
+        .cell()
+        .set(NDAttrValue::Float64(2.5));
+
+    handle.write_int32(nd.acquire, 0, 1).await.unwrap();
+    let image = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
+        .await
+        .expect("timed out waiting for the 2-D array")
+        .expect("2-D output closed");
+    handle.write_int32(nd.acquire, 0, 0).await.unwrap();
+    let value = |name| image.attributes.get(name).map(|a| a.value.clone());
+    assert_eq!(value("Counter"), Some(NDAttrValue::Int32(1)));
+    assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+    assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+}
