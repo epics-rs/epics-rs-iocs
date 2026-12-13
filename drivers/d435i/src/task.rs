@@ -421,6 +421,7 @@ async fn publish_array(
     handle: &PortHandle,
     output: &Arc<parking_lot::Mutex<NDArrayOutput>>,
     base_params: &epics_rs::ad_core::params::ndarray_driver::NDArrayDriverParams,
+    pool: &DriverPool,
     mut array: DriverArray,
     color_mode: NDColorMode,
 ) {
@@ -504,6 +505,12 @@ async fn publish_array(
             ],
         )
         .await;
+    // The C areaDetector drivers' getAttributes before the callbacks, after
+    // the counter store above so an ARRAY_COUNTER attribute reads this frame.
+    let _ = pool
+        .owner()
+        .get_attributes(array.fill().attributes_mut())
+        .await;
 
     // ArrayPublisher is the API for exactly this: it snapshots the sender
     // list under the lock, releases it, then fans out. Holding a parking_lot
@@ -548,6 +555,7 @@ async fn process_color_frame(
             &ctx.color_handle,
             &ctx.color_output,
             &ctx.color_ad.base,
+            &ctx.color_pool,
             array,
             NDColorMode::RGB1,
         )
@@ -599,6 +607,7 @@ async fn process_depth_frame(
         &ctx.depth_handle,
         &ctx.depth_output,
         &ctx.depth_ad.base,
+        &ctx.depth_pool,
         array,
         NDColorMode::Mono,
     )
@@ -651,6 +660,7 @@ async fn process_pointcloud(
             &ctx.color_handle,
             &ctx.pc_output,
             &ctx.color_ad.base,
+            &ctx.color_pool,
             array,
             NDColorMode::Mono,
         )
@@ -1307,5 +1317,90 @@ mod tests {
         let mut out = [0u8; 8];
         copy_frame_data(frame.as_ptr(), 4, 4, &mut out);
         assert_eq!(out, frame);
+    }
+
+    /// Every frame `publish_array` sends carries the port's NDAttributesFile
+    /// set, its ARRAY_COUNTER at this frame's counter.
+    #[test]
+    fn a_published_frame_carries_the_attributes_file_set() {
+        use crate::driver::D435iColorDriver;
+        use crate::types::FALLBACK_STREAM_MODES;
+        use epics_libcom_rs::runtime::task::test_block_on;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use epics_rs::asyn::registry::claim_port;
+        use epics_rs::asyn::runtime::config::RuntimeConfig;
+        use epics_rs::asyn::runtime::port::create_port_runtime;
+
+        let name = "D435I_ATTRS";
+        let (acq_tx, _acq_rx) = rt::command_channel::<AcqCommand>(16);
+        let caps = CameraCapabilities {
+            modes: FALLBACK_STREAM_MODES.to_vec(),
+            has_imu: true,
+            has_emitter: true,
+        };
+        let driver = D435iColorDriver::new(
+            name,
+            1280,
+            720,
+            0,
+            acq_tx,
+            Arc::new(parking_lot::Mutex::new(DirtyFlags::default())),
+            caps,
+        )
+        .unwrap();
+        let (ad, pool) = (driver.ad.params, driver.ad.pool.clone());
+        let (runtime, _) =
+            create_port_runtime(&claim_port(name).unwrap(), driver, RuntimeConfig::default())
+                .unwrap();
+        let handle = runtime.port_handle().clone();
+        let output = Arc::new(parking_lot::Mutex::new(NDArrayOutput::new()));
+        let (sender, mut receiver) = ndarray_channel("D435I_ATTRS_SINK", 4);
+        output.lock().add(sender);
+
+        let owner = pool.owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="D435I:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+        </Attributes>"#;
+
+        let frame = test_block_on(async {
+            handle
+                .write_octet(ad.base.attributes_file, 0, xml.as_bytes().to_vec())
+                .await
+                .unwrap();
+            owner
+                .attributes()
+                .lock()
+                .list
+                .get("Pv")
+                .and_then(|a| a.epics_pv_source())
+                .expect("EPICS_PV attribute loaded")
+                .cell()
+                .set(NDAttrValue::Float64(2.5));
+            let mut array = pool
+                .alloc(
+                    vec![NDDimension::new(2), NDDimension::new(1)],
+                    NDDataType::UInt16,
+                )
+                .unwrap();
+            array.fill().set_unique_id(5);
+            publish_array(&handle, &output, &ad.base, &pool, array, NDColorMode::Mono).await;
+            receiver.recv().await.expect("the frame")
+        });
+        let value = |name| frame.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Counter"), Some(NDAttrValue::Int32(5)));
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+        assert_eq!(
+            value("ColorMode"),
+            Some(NDAttrValue::Int32(NDColorMode::Mono as i32))
+        );
+        std::mem::forget(runtime);
     }
 }
