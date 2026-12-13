@@ -577,63 +577,62 @@ struct ReadContext {
 
 /// C++ `drvPCR4::readThread`.
 fn read_thread(ctx: ReadContext) {
-    // C++ `nextExpectedEdge`, `numTrigStarts`, `numTrigEnds`: the trigger edges
-    // are only counted so that a missing one can be reported.
-    let mut next_expected_edge = 0;
-    let mut num_trig_starts = 0u64;
-    let mut num_trig_ends = 0u64;
-
     loop {
-        if !ctx.shared.is_acquiring() {
-            ctx.shared.set_reading_active(false);
-            ctx.shared.acquire_start.wait();
-            next_expected_edge = 0;
-            num_trig_starts = 0;
-            num_trig_ends = 0;
-            ctx.shared.set_reading_active(true);
-        }
+        // Every run, the first included, starts at the latched start signal.
+        // C takes it only when acquiring_ is 0 (drvPCR4.cpp:221), so a thread
+        // first scheduled after setAcquire(1) skips it and setAcquire waits
+        // for readingActive_ forever (:441).
+        ctx.shared.set_reading_active(false);
+        ctx.shared.acquire_start.wait();
+        // C++ `nextExpectedEdge`, `numTrigStarts`, `numTrigEnds`: the trigger
+        // edges are only counted so that a missing one can be reported.
+        let mut next_expected_edge = 0;
+        let mut num_trig_starts = 0u64;
+        let mut num_trig_ends = 0u64;
+        ctx.shared.set_reading_active(true);
+        while ctx.shared.is_acquiring() {
+            let outcome = match outcome(ctx.io.locked_read_line(proto::ASCII_BUFFER_SIZE)) {
+                (o, Ok(())) if o.eom.contains(EomReason::EOS) => o,
+                (o, status) => {
+                    if trace::read_result(&o, &status).0 != AsynStatus::Timeout {
+                        trace::print_read_error(&ctx.handle, "drvPCR4::readThread", &o, &status);
+                        thread::sleep(READ_ERROR_BACKOFF);
+                    }
+                    continue;
+                }
+            };
 
-        let outcome = match outcome(ctx.io.locked_read_line(proto::ASCII_BUFFER_SIZE)) {
-            (o, Ok(())) if o.eom.contains(EomReason::EOS) => o,
-            (o, status) => {
-                if trace::read_result(&o, &status).0 != AsynStatus::Timeout {
-                    trace::print_read_error(&ctx.handle, "drvPCR4::readThread", &o, &status);
-                    thread::sleep(READ_ERROR_BACKOFF);
+            let num_channels = ctx.shared.acq.lock().num_channels;
+            match proto::parse_data_line(&outcome.as_str(), num_channels) {
+                DataLine::TriggerOn => {
+                    num_trig_starts += 1;
+                    if next_expected_edge != 0 {
+                        asyn_print!(
+                            ctx.handle,
+                            ERROR,
+                            "drvPCR4::readThread Extra trigger start, numTrigStarts={num_trig_starts}, \
+                             numTrigsEnds={num_trig_ends}\n"
+                        );
+                    }
+                    next_expected_edge = 1;
                 }
-                continue;
-            }
-        };
-
-        let num_channels = ctx.shared.acq.lock().num_channels;
-        match proto::parse_data_line(&outcome.as_str(), num_channels) {
-            DataLine::TriggerOn => {
-                num_trig_starts += 1;
-                if next_expected_edge != 0 {
-                    asyn_print!(
-                        ctx.handle,
-                        ERROR,
-                        "drvPCR4::readThread Extra trigger start, numTrigStarts={num_trig_starts}, \
-                         numTrigsEnds={num_trig_ends}\n"
-                    );
+                DataLine::TriggerOff => {
+                    num_trig_ends += 1;
+                    if next_expected_edge != 1 {
+                        asyn_print!(
+                            ctx.handle,
+                            ERROR,
+                            "drvPCR4::readThread Extra trigger end, numTrigStarts={num_trig_starts}, \
+                             numTrigsEnds={num_trig_ends}\n"
+                        );
+                    }
+                    next_expected_edge = 0;
                 }
-                next_expected_edge = 1;
-            }
-            DataLine::TriggerOff => {
-                num_trig_ends += 1;
-                if next_expected_edge != 1 {
-                    asyn_print!(
-                        ctx.handle,
-                        ERROR,
-                        "drvPCR4::readThread Extra trigger end, numTrigStarts={num_trig_starts}, \
-                         numTrigsEnds={num_trig_ends}\n"
-                    );
+                DataLine::Sample(raw) => {
+                    // The meter has already averaged over SPR values, so the sample
+                    // is published as it stands.
+                    ctx.shared.compute_positions(&ctx.handle, &ctx.params, &raw);
                 }
-                next_expected_edge = 0;
-            }
-            DataLine::Sample(raw) => {
-                // The meter has already averaged over SPR values, so the sample
-                // is published as it stands.
-                ctx.shared.compute_positions(&ctx.handle, &ctx.params, &raw);
             }
         }
     }
@@ -892,5 +891,62 @@ mod tests {
                 rt.nd_params.acquire
             )
         );
+    }
+
+    /// The first acquire can run before the read thread is first scheduled;
+    /// it must still return.
+    #[test]
+    fn an_acquire_before_the_read_thread_first_runs_returns() {
+        use std::sync::mpsc;
+        let (addr, _log) = ack_meter();
+        let (io, ip) = create_ip_port(
+            "QE_PCR4_LATE_IP",
+            &addr,
+            Duration::from_millis(200),
+            false,
+            true,
+            &InterruptGate::opened(),
+        )
+        .unwrap();
+        std::mem::forget(ip);
+        io.set_output_eos(b"\r").unwrap();
+        let (shared, _triggers) = QuadEmShared::new(16);
+        let driver = Pcr4Driver::new(
+            "QE_PCR4_LATE",
+            "QE_PCR4_LATE_IP",
+            (io.clone(), Ok(())),
+            0,
+            shared.clone(),
+        )
+        .unwrap();
+        let (params, acquire) = (driver.base.params, driver.base.nd_params.acquire);
+        let (runtime, _actor) = create_port_runtime(
+            &claim_port("QE_PCR4_LATE").unwrap(),
+            driver,
+            RuntimeConfig::default(),
+        )
+        .unwrap();
+        let handle = runtime.port_handle().clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        let port = handle.clone();
+        thread::spawn(move || {
+            let _ = done_tx.send(port.write_int32_blocking(acquire, 0, 1));
+        });
+        // The read thread first runs once the acquire has raised `acquiring`.
+        while !shared.is_acquiring() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let ctx = ReadContext {
+            io,
+            handle,
+            params,
+            shared,
+        };
+        thread::spawn(move || read_thread(ctx));
+        let written = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the acquire never returned");
+        assert!(written.is_ok(), "{written:?}");
+        std::mem::forget(runtime);
     }
 }
