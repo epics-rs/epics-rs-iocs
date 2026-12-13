@@ -12,6 +12,7 @@ use epics_rs::asyn::runtime::config::RuntimeConfig;
 use epics_rs::asyn::runtime::port::{PortRuntimeHandle, create_port_runtime};
 use epics_rs::asyn::user::AsynUser;
 
+use epics_libcom_rs::runtime::sync::EpicsEvent;
 use epics_rs::ad_core::driver::write_tail::{OwnList, WriteTail};
 use epics_rs::ad_core::driver::{ADDriver, ADDriverBase, ADStatus, ImageMode};
 use epics_rs::ad_core::ndarray::NDDataType;
@@ -43,11 +44,13 @@ pub const DRIVER_VERSION: &str = "2.11.0";
 pub struct SimDetector {
     pub ad: ADDriverBase,
     pub sim: SimParams,
-    /// C `startEventId_` / `stopEventId_`. A full capacity-1 channel is the
-    /// binary-semaphore "already signalled" state, so a failed `try_send` is
-    /// exactly C's second `epicsEventSignal` being a no-op.
+    /// C `startEventId_`. A full capacity-1 channel is the binary-semaphore
+    /// "already signalled" state, so a failed `try_send` is exactly C's second
+    /// `epicsEventSignal` being a no-op.
     start_tx: rt::CommandSender<Signal>,
-    stop_tx: rt::CommandSender<Signal>,
+    /// C `stopEventId_`, which the task waits on with a timeout on its own
+    /// thread, as C does.
+    stop: Arc<EpicsEvent>,
 }
 
 impl SimDetector {
@@ -58,7 +61,7 @@ impl SimDetector {
         data_type: NDDataType,
         max_memory: usize,
         start_tx: rt::CommandSender<Signal>,
-        stop_tx: rt::CommandSender<Signal>,
+        stop: Arc<EpicsEvent>,
     ) -> AsynResult<Self> {
         let mut ad = ADDriverBase::new(
             port_name,
@@ -120,7 +123,7 @@ impl SimDetector {
             ad,
             sim,
             start_tx,
-            stop_tx,
+            stop,
         })
     }
 }
@@ -189,7 +192,7 @@ impl PortDriver for SimDetector {
                     let _ = det.start_tx.try_send(Signal);
                 }
                 if value == 0 && acquiring {
-                    let _ = det.stop_tx.try_send(Signal);
+                    det.stop.signal();
                 }
                 status
             } else if sim.int32_write_dirties_image(reason, &p) {
@@ -293,10 +296,16 @@ pub fn create_sim_detector(
 ) -> AsynResult<SimDetectorRuntime> {
     let port_name = claim.name();
     let (start_tx, start_rx) = rt::command_channel::<Signal>(1);
-    let (stop_tx, stop_rx) = rt::command_channel::<Signal>(1);
+    let stop = Arc::new(EpicsEvent::new());
 
     let det = SimDetector::new(
-        port_name, max_size_x, max_size_y, data_type, max_memory, start_tx, stop_tx,
+        port_name,
+        max_size_x,
+        max_size_y,
+        data_type,
+        max_memory,
+        start_tx,
+        stop.clone(),
     )?;
     let ad_params = det.ad.params;
     let sim_params = det.sim;
@@ -310,12 +319,10 @@ pub fn create_sim_detector(
 
     let task_handle = start_sim_task(SimTaskContext {
         start_rx,
-        stop_rx,
+        stop,
         handle: runtime_handle.port_handle().clone(),
         publisher: ArrayPublisher::new(array_output.clone()),
         pool: pool.clone(),
-        ad: ad_params,
-        sim: sim_params,
     });
 
     Ok(SimDetectorRuntime {
@@ -337,19 +344,27 @@ mod tests {
     struct Fixture {
         det: SimDetector,
         start_rx: rt::CommandReceiver<Signal>,
-        stop_rx: rt::CommandReceiver<Signal>,
+        stop: Arc<EpicsEvent>,
     }
 
     impl Fixture {
         fn new() -> Self {
             let (start_tx, start_rx) = rt::command_channel::<Signal>(1);
-            let (stop_tx, stop_rx) = rt::command_channel::<Signal>(1);
-            let det = SimDetector::new("SIMTEST", 64, 48, NDDataType::UInt8, 0, start_tx, stop_tx)
-                .unwrap();
+            let stop = Arc::new(EpicsEvent::new());
+            let det = SimDetector::new(
+                "SIMTEST",
+                64,
+                48,
+                NDDataType::UInt8,
+                0,
+                start_tx,
+                stop.clone(),
+            )
+            .unwrap();
             Self {
                 det,
                 start_rx,
-                stop_rx,
+                stop,
             }
         }
 
@@ -396,8 +411,8 @@ mod tests {
         let port = "SIM_STATUS_CODE";
         let mut det = {
             let (start_tx, _) = rt::command_channel::<Signal>(1);
-            let (stop_tx, _) = rt::command_channel::<Signal>(1);
-            SimDetector::new(port, 64, 48, NDDataType::UInt8, 0, start_tx, stop_tx).unwrap()
+            let stop = Arc::new(EpicsEvent::new());
+            SimDetector::new(port, 64, 48, NDDataType::UInt8, 0, start_tx, stop).unwrap()
         };
         let manager = PortServices::global().trace().clone();
         let log = std::env::temp_dir().join(format!("{port}-{}", std::process::id()));
@@ -437,8 +452,8 @@ mod tests {
         let name = "SIM_BASE_TRACE";
         let det = {
             let (start_tx, _) = rt::command_channel::<Signal>(1);
-            let (stop_tx, _) = rt::command_channel::<Signal>(1);
-            SimDetector::new(name, 64, 48, NDDataType::UInt8, 0, start_tx, stop_tx).unwrap()
+            let stop = Arc::new(EpicsEvent::new());
+            SimDetector::new(name, 64, 48, NDDataType::UInt8, 0, start_tx, stop).unwrap()
         };
         let p = det.ad.params.base;
         let (runtime, _) = create_port_runtime(
@@ -542,7 +557,7 @@ mod tests {
         assert_eq!(f.get_i32(acquire), 1);
         assert_eq!(f.get_i32(f.det.ad.params.acquire_busy), 1);
         assert!(f.start_rx.try_recv().is_ok());
-        assert!(f.stop_rx.try_recv().is_err());
+        assert!(!f.stop.try_wait());
     }
 
     #[test]
@@ -574,7 +589,7 @@ mod tests {
             ADStatus::Aborted as i32,
             "non-continuous stop reports Aborted"
         );
-        assert!(f.stop_rx.try_recv().is_ok());
+        assert!(f.stop.try_wait());
     }
 
     #[test]
@@ -593,14 +608,14 @@ mod tests {
             ADStatus::Idle as i32,
             "continuous stop reports Idle"
         );
-        assert!(f.stop_rx.try_recv().is_ok());
+        assert!(f.stop.try_wait());
     }
 
     #[test]
     fn a_stop_while_idle_does_not_signal_the_task() {
         let mut f = Fixture::new();
         f.write_i32(f.det.ad.params.acquire, 0);
-        assert!(f.stop_rx.try_recv().is_err());
+        assert!(!f.stop.try_wait());
         assert_eq!(f.get_i32(f.det.ad.params.status), ADStatus::Idle as i32);
     }
 
@@ -878,6 +893,98 @@ mod tests {
         std::mem::forget(rt);
     }
 
+    /// simTask reads the frame's parameters and counters under the lock at
+    /// the top of each frame and at its readout (simDetector.cpp:761-768,
+    /// :814-818), so a write between two frames shapes the next one.
+    #[test]
+    fn a_write_between_frames_takes_effect_on_the_next_frame() {
+        use epics_rs::ad_core::driver::ImageMode;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+
+        let rt = single_image_detector_sized("SIM_NEXT_FRAME", 16, NDDataType::UInt8, 1, 0);
+        let (tx, mut rx) = ndarray_channel("SIM_NEXT_FRAME_SINK", 8);
+        rt.connect_downstream(tx);
+        let (h, ad) = (rt.runtime_handle.port_handle(), rt.ad_params);
+        h.write_int32_blocking(ad.image_mode, 0, ImageMode::Continuous as i32)
+            .unwrap();
+        h.write_float64_blocking(ad.acquire_period, 0, 0.5).unwrap();
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+
+        let first = rx.blocking_recv().expect("first frame");
+        assert_eq!(first.dims[0].size, 16);
+        h.write_int32_blocking(ad.size_x, 0, 8).unwrap();
+        h.write_int32_blocking(ad.base.array_counter, 0, 100)
+            .unwrap();
+        let next = rx.blocking_recv().expect("next frame");
+        h.write_int32_blocking(ad.acquire, 0, 0).unwrap();
+        assert_eq!(next.dims[0].size, 8);
+        assert_eq!(next.unique_id, 101);
+        std::mem::forget(rt);
+    }
+
+    /// The next frame from `rx`, or `None` after `timeout`.
+    fn next_frame(
+        rx: epics_rs::ad_core::plugin::channel::NDArrayReceiver,
+        timeout: std::time::Duration,
+    ) -> Option<Arc<epics_rs::ad_core::ndarray::NDArray>> {
+        let (tx, frames) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rx = rx;
+            let _ = tx.send(rx.blocking_recv());
+        });
+        frames.recv_timeout(timeout).ok().flatten()
+    }
+
+    /// C waits out the exposure on stopEventId_ (simDetector.cpp:788-790), so
+    /// a stop ends a long exposure at once and the next start runs.
+    #[test]
+    fn a_stop_ends_the_exposure_at_once() {
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use std::time::{Duration, Instant};
+
+        let rt = single_image_detector("SIM_STOP_EXPOSURE", 1);
+        let (tx, rx) = ndarray_channel("SIM_STOP_EXPOSURE_SINK", 8);
+        rt.connect_downstream(tx);
+        let (h, ad) = (rt.runtime_handle.port_handle(), rt.ad_params);
+        h.write_float64_blocking(ad.acquire_time, 0, 600.0).unwrap();
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.read_int32_blocking(ad.status, 0).unwrap() != ADStatus::Acquire as i32 {
+            assert!(Instant::now() < deadline, "the exposure never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.write_int32_blocking(ad.acquire, 0, 0).unwrap();
+        h.write_float64_blocking(ad.acquire_time, 0, 0.001).unwrap();
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+        let frame =
+            next_frame(rx, Duration::from_secs(30)).expect("the stop left the task waiting");
+        assert_eq!(frame.unique_id, 1);
+        std::mem::forget(rt);
+    }
+
+    /// Nothing but the stop event or the timeout ends the exposure wait
+    /// (simDetector.cpp:780-790).
+    #[test]
+    fn the_exposure_lasts_the_acquire_time() {
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use std::time::{Duration, Instant};
+
+        let rt = single_image_detector("SIM_EXPOSURE_TIME", 1);
+        let (tx, rx) = ndarray_channel("SIM_EXPOSURE_TIME_SINK", 8);
+        rt.connect_downstream(tx);
+        let (h, ad) = (rt.runtime_handle.port_handle(), rt.ad_params);
+        h.write_float64_blocking(ad.acquire_time, 0, 0.3).unwrap();
+        let start = Instant::now();
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+        next_frame(rx, Duration::from_secs(30)).expect("frame");
+        assert!(
+            start.elapsed() >= Duration::from_millis(300),
+            "{:?}",
+            start.elapsed()
+        );
+        std::mem::forget(rt);
+    }
+
     /// C keeps the last image in pArrays[0] until just before the next
     /// convert (simDetector.cpp:696-700), published or not.
     #[test]
@@ -992,8 +1099,8 @@ mod tests {
         let port = "SIM_F64_BASE";
         let mut det = {
             let (start_tx, _) = rt::command_channel::<Signal>(1);
-            let (stop_tx, _) = rt::command_channel::<Signal>(1);
-            SimDetector::new(port, 64, 48, NDDataType::UInt8, 0, start_tx, stop_tx).unwrap()
+            let stop = Arc::new(EpicsEvent::new());
+            SimDetector::new(port, 64, 48, NDDataType::UInt8, 0, start_tx, stop).unwrap()
         };
         let manager = epics_rs::asyn::services::PortServices::global()
             .trace()
