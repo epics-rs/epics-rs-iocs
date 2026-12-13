@@ -331,6 +331,85 @@ mod tests {
         std::mem::forget(rt);
     }
 
+    /// C `getAttributes` before the callbacks, after NDArrayCounter was
+    /// stored (URLDriver.cpp:236-247); readImage's ColorMode stays.
+    #[test]
+    fn a_frame_carries_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::ad_core::driver::ImageMode;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use epics_rs::asyn::param::ParamValue;
+        use epics_rs::asyn::registry::claim_port;
+        use epics_rs::asyn::request::{ParamSetValue, RequestOp};
+
+        let dir = std::env::temp_dir().join(format!("url-attrs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("frame.png");
+        image::DynamicImage::ImageLuma8(image::GrayImage::new(2, 2))
+            .save(&png)
+            .unwrap();
+
+        let rt = create_url_detector(&claim_port("URL_ATTRS").unwrap(), 1 << 20).unwrap();
+        let (tx, mut rx) = ndarray_channel("URL_ATTRS_SINK", 8);
+        rt.connect_downstream(tx);
+        let (h, ad) = (rt.port_handle(), rt.ad_params);
+        h.set_params_and_notify_blocking(
+            0,
+            vec![
+                ParamSetValue::new(
+                    rt.url_params.url_name,
+                    0,
+                    ParamValue::Octet(format!("file://{}", png.display()).into_bytes().into()),
+                ),
+                ParamSetValue::new(ad.base.array_callbacks, 0, ParamValue::Int32(1)),
+                ParamSetValue::new(
+                    ad.image_mode,
+                    0,
+                    ParamValue::Int32(ImageMode::Single as i32),
+                ),
+            ],
+        )
+        .unwrap();
+        let owner = rt.pool().owner().clone();
+        owner
+            .attributes()
+            .lock()
+            .functions
+            .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+        let xml = r#"<Attributes>
+            <Attribute name="Counter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+            <Attribute name="Pv" type="EPICS_PV" source="URL:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+            <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+        </Attributes>"#;
+        h.submit_blocking(
+            RequestOp::OctetWrite {
+                data: xml.as_bytes().to_vec(),
+            },
+            AsynUser::new(ad.base.attributes_file).with_addr(0),
+        )
+        .unwrap();
+        owner
+            .attributes()
+            .lock()
+            .list
+            .get("Pv")
+            .and_then(|a| a.epics_pv_source())
+            .expect("EPICS_PV attribute loaded")
+            .cell()
+            .set(NDAttrValue::Float64(2.5));
+
+        h.write_int32_blocking(ad.acquire, 0, 1).unwrap();
+        let frame = rx.blocking_recv().expect("frame");
+        let _ = std::fs::remove_dir_all(&dir);
+        let value = |name| frame.attributes.get(name).map(|a| a.value.clone());
+        assert_eq!(value("Counter"), Some(NDAttrValue::Int32(frame.unique_id)));
+        assert_eq!(frame.unique_id, 1);
+        assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
+        assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
+        assert!(value("ColorMode").is_some());
+        std::mem::forget(rt);
+    }
+
     #[test]
     fn wait_for_plugins_holds_acquire_busy_until_the_frame_is_released() {
         use epics_rs::ad_core::driver::ImageMode;
