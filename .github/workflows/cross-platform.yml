@@ -8,9 +8,9 @@ name: Cross-platform build
 # target.
 #
 # The vendor-SDK crates (measComp/libuldaq, RealSense/librealsense2,
-# Basler/pylon) are excluded on every platform — those libraries are not on a stock runner,
-# and libuldaq is Linux-only besides. Same set as `rust.yml`'s
-# LINK_EXCLUDES.
+# Basler/pylon, Andor SDK3) are excluded on every platform — those
+# libraries are not on a stock runner, and libuldaq is Linux-only
+# besides. Same set as `rust.yml`'s LINK_EXCLUDES.
 #
 # Hosted-runner notes:
 #   * `ubuntu-24.04-arm` / `windows-11-arm` are GitHub-hosted arm64
@@ -42,6 +42,7 @@ env:
     --exclude usb-2408-ioc --exclude usb-ctr-ioc
     --exclude d435i --exclude d435i-ioc
     --exclude ad-pylon --exclude ad-pylon-ioc
+    --exclude ad-andor3 --exclude andor3-ioc
 
 jobs:
   build:
