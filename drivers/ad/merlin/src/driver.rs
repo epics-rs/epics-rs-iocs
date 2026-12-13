@@ -1577,6 +1577,86 @@ mod tests {
         receiver.blocking_recv().expect("the frame's array")
     }
 
+    /// C `getAttributes` on data and profile frames, after their own
+    /// attributes and before the callback (merlinDetector.cpp:262-266).
+    #[test]
+    fn data_and_profile_frames_carry_the_attributes_file_set() {
+        use epics_rs::ad_core::attributes::NDAttrValue;
+        use epics_rs::ad_core::plugin::channel::ndarray_channel;
+        use epics_rs::asyn::request::RequestOp;
+
+        for (name, prefix, len) in [
+            ("MERLIN_FRAME_ATTRS", b"MQ1", 256 * 256 * 2),
+            ("MERLIN_PROFILE_ATTRS", b"PR1", (256 + 256) * 8),
+        ] {
+            let (sender, mut receiver) = ndarray_channel(&format!("{name}_SINK"), 4);
+            let mut output = NDArrayOutput::new();
+            output.add(sender);
+            // 1 MiB of the limit is the flat-field buffer.
+            let det = detector_sized(name, 2 << 20);
+            let file_param = det.ad.params.base.attributes_file;
+            let ctx = quad_frame_context(name, det, output);
+            let owner = ctx.pool.owner().clone();
+            owner
+                .attributes()
+                .lock()
+                .functions
+                .register("tag", |p: &str| NDAttrValue::String(format!("tag:{p}")));
+            let xml = r#"<Attributes>
+                <Attribute name="FileCounter" type="PARAM" source="ARRAY_COUNTER" datatype="INT"/>
+                <Attribute name="Pv" type="EPICS_PV" source="MERLIN:ATTRS:PV" dbrtype="DBR_DOUBLE"/>
+                <Attribute name="Fn" type="FUNCTION" source="tag" param="x"/>
+            </Attributes>"#;
+            ctx.handle
+                .submit_blocking(
+                    RequestOp::OctetWrite {
+                        data: xml.as_bytes().to_vec(),
+                    },
+                    AsynUser::new(file_param).with_addr(0),
+                )
+                .unwrap();
+            owner
+                .attributes()
+                .lock()
+                .list
+                .get("Pv")
+                .and_then(|a| a.epics_pv_source())
+                .expect("EPICS_PV attribute loaded")
+                .cell()
+                .set(NDAttrValue::Float64(2.5));
+            let mut body = crate::protocol::tests::quad_header(768, 1);
+            body[..3].copy_from_slice(prefix);
+            body.resize(768 + len, 0);
+            epics_rs::ad_core::runtime::run_thread_named(
+                "MerlinDataTask",
+                epics_rs::ad_core::runtime::ThreadPriority::Medium,
+                epics_rs::ad_core::runtime::StackSizeClass::Medium,
+                move || async move {
+                    crate::task::handle_frame(
+                        &ctx,
+                        &body,
+                        EpicsTimestamp::now(),
+                        &mut String::new(),
+                    )
+                    .await;
+                },
+            )
+            .join()
+            .unwrap();
+            let array = receiver.blocking_recv().expect("the frame's array");
+            let value = |n| array.attributes.get(n).map(|a| a.value.clone());
+            assert_eq!(value("FileCounter"), Some(NDAttrValue::Int32(1)), "{name}");
+            assert_eq!(array.unique_id, 1, "{name}");
+            assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)), "{name}");
+            assert_eq!(
+                value("Fn"),
+                Some(NDAttrValue::String("tag:x".into())),
+                "{name}"
+            );
+            assert!(value("Acquisition Header").is_some(), "{name}");
+        }
+    }
+
     /// Data and profile frames take epicsTS from the port's time source, which
     /// C merlinTask never does, and timeStamp from the clock at the pass's
     /// start, as C does (merlinDetector.cpp:101, :255-258).

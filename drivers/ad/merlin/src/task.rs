@@ -301,6 +301,16 @@ fn build_attributes(parsed: &[(String, NDAttrValue)], acquisition_header: &str) 
     attrs
 }
 
+/// C `getAttributes` after the frame's own attributes (merlinDetector.cpp:266),
+/// evaluated where its PARAM values live.
+fn driver_attributes(ctx: &AcquisitionContext, held: &mut Held) -> Option<NDAttributeList> {
+    let owner = ctx.pool.owner().clone();
+    step(held, move |base| {
+        let mut attributes = owner.attributes().lock();
+        (!attributes.list.is_empty()).then(|| attributes.update(base))
+    })
+}
+
 /// False when no NDArray went out (C's `pImage == NULL`).
 async fn publish_image(
     ctx: &AcquisitionContext,
@@ -368,6 +378,9 @@ async fn publish_image(
         EpicsTimestamp::from(base.update_time_stamp())
     }));
     *frame.attributes_mut() = build_attributes(&header.attrs, acquisition_header);
+    if let Some(fresh) = driver_attributes(ctx, held) {
+        frame.attributes_mut().copy_from(&fresh);
+    }
     // C stores no array size, type or time-stamp param per frame; the
     // constructor's values stand (merlinDetector.cpp:1494-1497).
     ctx.output.publish(array).await;
@@ -452,6 +465,9 @@ async fn publish_profiles(
         EpicsTimestamp::from(base.update_time_stamp())
     }));
     *frame.attributes_mut() = build_attributes(&header.attrs, acquisition_header);
+    if let Some(fresh) = driver_attributes(ctx, held) {
+        frame.attributes_mut().copy_from(&fresh);
+    }
     // C stores no array size, type or time-stamp param per frame; the
     // constructor's values stand (merlinDetector.cpp:1494-1497).
     ctx.output.publish(array).await;
