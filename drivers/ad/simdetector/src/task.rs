@@ -1,10 +1,12 @@
 //! Port of `simDetector::simTask` (simDetector.cpp:729-883).
 
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
 use epics_rs::asyn::port_handle::PortHandle;
 use epics_rs::asyn::trace::TraceMask;
 
+use epics_libcom_rs::runtime::sync::EpicsEvent;
 use epics_rs::ad_core::driver::{ADDriver, ADStatus, ImageMode};
 use epics_rs::ad_core::ndarray_pool::DriverPool;
 use epics_rs::ad_core::plugin::channel::ArrayPublisher;
@@ -21,7 +23,7 @@ const MIN_DELAY: f64 = 1e-5;
 
 pub(crate) struct SimTaskContext {
     pub start_rx: rt::CommandReceiver<Signal>,
-    pub stop_rx: rt::CommandReceiver<Signal>,
+    pub stop: Arc<EpicsEvent>,
     pub handle: PortHandle,
     pub publisher: ArrayPublisher,
     pub pool: DriverPool,
@@ -35,21 +37,6 @@ pub(crate) fn start_sim_task(ctx: SimTaskContext) -> std::thread::JoinHandle<()>
         rt::StackSizeClass::Medium,
         move || sim_task(ctx),
     )
-}
-
-/// Outcome of a timed wait on the stop event.
-enum Wait {
-    Stopped,
-    TimedOut,
-    Shutdown,
-}
-
-async fn wait_for_stop(rx: &mut rt::CommandReceiver<Signal>, delay: f64) -> Wait {
-    match rt::timeout(Duration::from_secs_f64(delay), rx.recv()).await {
-        Ok(Some(Signal)) => Wait::Stopped,
-        Ok(None) => Wait::Shutdown,
-        Err(rt::Elapsed) => Wait::TimedOut,
-    }
 }
 
 /// What simTask reads at the top of a frame (simDetector.cpp:761-768) and
@@ -317,11 +304,7 @@ async fn sim_task(mut ctx: SimTaskContext) {
         if delay <= 0.0 {
             delay = MIN_DELAY;
         }
-        let stopped = match wait_for_stop(&mut ctx.stop_rx, delay).await {
-            Wait::Shutdown => return,
-            Wait::Stopped => true,
-            Wait::TimedOut => false,
-        };
+        let stopped = ctx.stop.wait_timeout(delay);
         let image_mode = frame.image_mode;
         let Some(readout) = ctx.locked(move |det| det.read_out(stopped, image_mode)) else {
             return;
@@ -364,16 +347,12 @@ async fn sim_task(mut ctx: SimTaskContext) {
         };
 
         // Sleep for the acquire period minus the elapsed time.
-        if let Some(delay) = period_wait {
-            match wait_for_stop(&mut ctx.stop_rx, delay).await {
-                Wait::Shutdown => return,
-                Wait::Stopped => {
-                    acquire = false;
-                    if ctx.locked(move |det| det.stopped(image_mode)).is_none() {
-                        return;
-                    }
-                }
-                Wait::TimedOut => {}
+        if let Some(delay) = period_wait
+            && ctx.stop.wait_timeout(delay)
+        {
+            acquire = false;
+            if ctx.locked(move |det| det.stopped(image_mode)).is_none() {
+                return;
             }
         }
     }
