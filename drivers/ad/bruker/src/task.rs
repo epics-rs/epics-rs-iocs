@@ -353,6 +353,12 @@ async fn publish_frame(
             .unwrap_or_else(|_| SystemTime::now())
             .into(),
     );
+    // C getAttributes (BISDetector.cpp:606) ignores its status.
+    let _ = ctx
+        .pool
+        .owner()
+        .get_attributes(frame.attributes_mut())
+        .await;
 
     ctx.output.publish(array).await;
     Ok(())
