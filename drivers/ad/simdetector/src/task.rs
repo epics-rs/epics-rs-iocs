@@ -101,7 +101,12 @@ impl SimDetector {
                 let _ = base.set_int32_param(reason, 0, value);
             }
         }
+        // C clears it after the compute (:713), which it runs under the lock;
+        // this compute runs unlocked, so a write during it must survive.
         let reset = base.get_int32_param(self.sim.reset_image, 0).unwrap_or(0) != 0;
+        if reset {
+            let _ = base.set_int32_param(self.sim.reset_image, 0, 0);
+        }
         FrameStart {
             image_mode,
             acquire_time,
@@ -121,7 +126,6 @@ impl SimDetector {
             (p.base.array_size, array_size),
             (p.base.array_size_x, size_x),
             (p.base.array_size_y, size_y),
-            (self.sim.reset_image, 0),
         ]
         .into_iter()
         .fold(true, |ok, (reason, value)| {
@@ -130,10 +134,14 @@ impl SimDetector {
     }
 
     /// Not C: a failed `computeImage` ends the acquisition
-    /// (doc/upstream-c-defects.md #2).
-    fn compute_failed(&mut self) {
+    /// (doc/upstream-c-defects.md #2). A reset the frame took stays owed,
+    /// as C leaves SimResetImage set when `computeImage` fails.
+    fn compute_failed(&mut self, reset: bool) {
         let p = self.ad.params;
         let base = &mut self.ad.port_base;
+        if reset {
+            let _ = base.set_int32_param(self.sim.reset_image, 0, 1);
+        }
         let _ = base.set_int32_param(p.status, 0, ADStatus::Error as i32);
         let _ = base.set_string_param(p.status_message, 0, "Image computation failed");
         let _ = base.call_param_callbacks(0);
@@ -292,7 +300,8 @@ async fn sim_task(mut ctx: SimTaskContext) {
                 // to waiting for the next start event rather than busy-looping.
                 ctx.trace_error(&format!("simDetector:computeImage: {e}\n"));
                 acquire = false;
-                if ctx.locked(SimDetector::compute_failed).is_none() {
+                let reset = frame.reset;
+                if ctx.locked(move |det| det.compute_failed(reset)).is_none() {
                     return;
                 }
                 continue;
@@ -355,5 +364,50 @@ async fn sim_task(mut ctx: SimTaskContext) {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use epics_rs::ad_core::ndarray::NDDataType;
+    use epics_rs::asyn::port::PortDriver;
+    use epics_rs::asyn::user::AsynUser;
+
+    fn detector() -> SimDetector {
+        let (start_tx, _) = rt::command_channel::<Signal>(1);
+        let stop = Arc::new(EpicsEvent::new());
+        SimDetector::new("SIM_RESET", 64, 48, NDDataType::UInt8, 0, start_tx, stop).unwrap()
+    }
+
+    fn write_gain(det: &mut SimDetector) {
+        let mut user = AsynUser::new(det.ad.params.gain);
+        det.write_float64(&mut user, 2.0).unwrap();
+    }
+
+    #[test]
+    fn a_write_during_the_compute_resets_the_next_frame() {
+        let mut det = detector();
+        assert!(det.begin_frame().reset);
+        write_gain(&mut det);
+        assert!(det.image_done(1, 1, 1));
+        assert!(det.begin_frame().reset);
+    }
+
+    #[test]
+    fn a_frame_takes_a_reset_once() {
+        let mut det = detector();
+        assert!(det.begin_frame().reset);
+        assert!(det.image_done(1, 1, 1));
+        assert!(!det.begin_frame().reset);
+    }
+
+    #[test]
+    fn a_failed_compute_leaves_its_reset_to_the_next_frame() {
+        let mut det = detector();
+        let frame = det.begin_frame();
+        assert!(frame.reset);
+        det.compute_failed(frame.reset);
+        assert!(det.begin_frame().reset);
     }
 }
