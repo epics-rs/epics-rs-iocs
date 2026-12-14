@@ -2,12 +2,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use epics_rs::asyn::param::ParamValue;
 use epics_rs::asyn::port_handle::PortHandle;
-use epics_rs::asyn::request::{ParamSetValue, RequestOp};
-use epics_rs::asyn::user::AsynUser;
 
 use epics_rs::ad_core::error::ADResult;
 use epics_rs::ad_core::ndarray::{NDArray, NDDimension};
@@ -46,18 +43,10 @@ pub(crate) fn start_sim_task(ctx: CSimTaskContext) -> std::thread::JoinHandle<()
     )
 }
 
-fn int32(reason: usize, addr: i32, value: i32) -> ParamSetValue {
-    ParamSetValue::new(reason, addr, ParamValue::Int32(value))
-}
-
-fn float64(reason: usize, addr: i32, value: f64) -> ParamSetValue {
-    ParamSetValue::new(reason, addr, ParamValue::Float64(value))
-}
-
-impl CSimTaskContext {
-    async fn notify(&self, addr: i32, updates: Vec<ParamSetValue>) {
-        let _ = self.handle.set_params_and_notify(addr, updates).await;
-    }
+/// Why a frame's first lock stretch made no array.
+enum Skip {
+    NoPoints,
+    Refused,
 }
 
 /// Slice signal `i` out of the `[MAX_SIGNALS, numTimePoints]` array and reshape
@@ -108,75 +97,78 @@ async fn sim_task(mut ctx: CSimTaskContext) {
             elapsed_time = 0.0;
         }
 
-        // `computeArrays` (ADCSimDetector.cpp:216-253).
-        let cfg = ctx.sim.read_config(&ctx.handle, &ctx.nd).await;
-        // DEVIATION: C would allocate a zero-length NDArray and then hand a
-        // zero-size dimension to `NDArrayPool::convert`. `ad-core-rs` rejects a
-        // zero-size dimension, so the frame is skipped instead.
-        if cfg.num_time_points == 0 {
-            rt::sleep(Duration::from_secs_f64(0.001)).await;
-            continue;
-        }
+        // `computeArrays` and the stores before `getAttributes`, under one
+        // lock as C's (ADCSimDetector.cpp:216-253, :300-317).
+        let (sim, nd) = (ctx.sim, ctx.nd);
+        let Ok(first) = ctx.handle.lent_driver_blocking(|driver| {
+            let base = driver.base_mut();
+            let cfg = sim.read_config(base, &nd);
+            // DEVIATION: C would allocate a zero-length NDArray and then hand a
+            // zero-size dimension to `NDArrayPool::convert`. `ad-core-rs` rejects a
+            // zero-size dimension, so the frame is skipped instead.
+            if cfg.num_time_points == 0 {
+                return Err(Skip::NoPoints);
+            }
 
-        let result = compute_arrays(&cfg, elapsed_time, &mut rng);
-        elapsed_time = result.elapsed_time;
+            let result = compute_arrays(&cfg, elapsed_time, &mut rng);
+            elapsed_time = result.elapsed_time;
 
-        // `setAcquire(0)` in the acquire-time break, before the array callbacks.
-        if result.acquire_finished {
-            let _ = ctx.stop_tx.try_send(Signal);
-        }
+            // `setAcquire(0)` in the acquire-time break, before the array callbacks.
+            if result.acquire_finished {
+                let _ = ctx.stop_tx.try_send(Signal);
+            }
 
-        let dims = vec![
-            NDDimension::new(MAX_SIGNALS),
-            NDDimension::new(cfg.num_time_points),
-        ];
-        // C releases pArrays[0] and allocates the frame into it under the
-        // driver lock (ADCSimDetector.cpp:150-151).
-        let Some(image) = ctx.pool.owner().replace_array(0, || {
-            let mut image = ctx.pool.alloc(dims, cfg.data_type).ok()?;
-            image
-                .fill()
-                .data_mut()
-                .as_u8_slice_mut()
-                .copy_from_slice(result.data.as_u8_slice());
-            Some(image)
+            let dims = vec![
+                NDDimension::new(MAX_SIGNALS),
+                NDDimension::new(cfg.num_time_points),
+            ];
+            // C releases pArrays[0] and allocates the frame into it under the
+            // driver lock (ADCSimDetector.cpp:150-151).
+            let image = ctx
+                .pool
+                .owner()
+                .replace_array(0, || {
+                    let mut image = ctx.pool.alloc(dims, cfg.data_type).ok()?;
+                    image
+                        .fill()
+                        .data_mut()
+                        .as_u8_slice_mut()
+                        .copy_from_slice(result.data.as_u8_slice());
+                    Some(image)
+                })
+                .ok_or(Skip::Refused)?;
+
+            // C stores NDArrayCounter before getAttributes reads it and posts it
+            // with callParamCallbacks(0) below (ADCSimDetector.cpp:309-317).
+            let array_counter = base.get_int32_param(nd.array_counter, 0).unwrap_or(0) + 1;
+            let _ = base.set_int32_param(nd.array_counter, 0, array_counter);
+            let time_stamp = EpicsTimestamp::now().as_f64();
+            let stamp = base.update_time_stamp();
+            let attributes = {
+                let mut set = ctx.pool.owner().attributes().lock();
+                (!set.list.is_empty()).then(|| set.update(base))
+            };
+            Ok((result, image, time_stamp, stamp, attributes))
         }) else {
-            continue;
+            return;
+        };
+        let (result, image, time_stamp, stamp, attributes) = match first {
+            Ok(frame) => frame,
+            Err(Skip::NoPoints) => {
+                rt::sleep(Duration::from_secs_f64(0.001)).await;
+                continue;
+            }
+            Err(Skip::Refused) => continue,
         };
 
         let id = unique_id;
         unique_id += 1;
 
-        let array_counter = ctx
-            .handle
-            .read_int32(ctx.nd.array_counter, 0)
-            .await
-            .unwrap_or(0)
-            + 1;
-
-        let time_stamp = EpicsTimestamp::now().as_f64();
-        let timestamp = ctx
-            .handle
-            .update_time_stamp()
-            .await
-            .unwrap_or_else(|_| SystemTime::now())
-            .into();
-        // C stores NDArrayCounter before getAttributes reads it and posts it
-        // with callParamCallbacks(0) below (ADCSimDetector.cpp:309-317).
-        let _ = ctx.handle.submit_unanswered(
-            RequestOp::SetParams {
-                updates: vec![int32(ctx.nd.array_counter, 0, array_counter)],
-            },
-            AsynUser::new(0).with_addr(0),
-        );
-        // C getAttributes ignores its status.
-        let attributes = ctx.pool.owner().evaluate_attributes().await.ok().flatten();
-
         // Stamped in place in pArrays[0] (ADCSimDetector.cpp:307-317).
         let Ok(image) = ctx.pool.owner().refill(0, image, |image| {
             image.set_unique_id(id);
             image.set_time_stamp(time_stamp);
-            image.set_timestamp(timestamp);
+            image.set_timestamp(stamp.into());
             if let Some(attributes) = &attributes {
                 image.attributes_mut().copy_from(attributes);
             }
@@ -193,35 +185,35 @@ async fn sim_task(mut ctx: CSimTaskContext) {
             if let Ok(array) = extract_signal(&ctx.pool, &image, i) {
                 ctx.publishers[i + 1].publish(array).await;
             }
-
-            // `callParamCallbacks(i)` — parameter list `i`, not `i+1`.
-            let addr = i as i32;
-            let mut updates = vec![float64(ctx.sim.frequency, addr, result.frequencies[i])];
-            if i == 0 {
-                updates.push(float64(ctx.sim.elapsed_time, 0, elapsed_time));
-                updates.push(int32(ctx.nd.array_counter, 0, array_counter));
-                if result.acquire_finished {
-                    // ADCSimDetector.cpp:208; the base rule drives ADAcquireBusy.
-                    updates.push(int32(ctx.nd.acquire, 0, 0));
-                }
-            }
-            ctx.notify(addr, updates).await;
         }
 
-        // "Sleep for the acquire period"; the parameters are re-read because a
-        // client may have changed them during the frame.
-        let num_time_points = ctx
-            .handle
-            .read_int32(ctx.sim.num_time_points, 0)
-            .await
-            .unwrap_or(0)
-            .max(0) as f64;
-        let time_step = ctx
-            .handle
-            .read_float64(ctx.sim.time_step, 0)
-            .await
-            .unwrap_or(0.0);
-        let delay = num_time_points * time_step;
+        // `callParamCallbacks(i)` for list `i`, not `i+1`, and the period's
+        // re-read, under one lock: C posts list `i` right after array `i+1`,
+        // which here would take the lock eight times a frame.
+        let Ok(delay) = ctx.handle.lent_driver_blocking(|driver| {
+            let base = driver.base_mut();
+            for (i, frequency) in result.frequencies.iter().enumerate() {
+                let addr = i as i32;
+                let _ = base.set_float64_param(sim.frequency, addr, *frequency);
+                if i == 0 {
+                    let _ = base.set_float64_param(sim.elapsed_time, 0, elapsed_time);
+                    if result.acquire_finished {
+                        // ADCSimDetector.cpp:208; the base rule drives ADAcquireBusy.
+                        let _ = base.set_int32_param(nd.acquire, 0, 0);
+                    }
+                }
+                let _ = base.call_param_callbacks(addr);
+            }
+            // "Sleep for the acquire period"; the parameters are re-read because
+            // a client may have changed them during the frame.
+            let num_time_points = base
+                .get_int32_param(sim.num_time_points, 0)
+                .unwrap_or(0)
+                .max(0);
+            num_time_points as f64 * base.get_float64_param(sim.time_step, 0).unwrap_or(0.0)
+        }) else {
+            return;
+        };
         if delay > 0.0 {
             rt::sleep(Duration::from_secs_f64(delay)).await;
         }
