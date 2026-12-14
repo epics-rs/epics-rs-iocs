@@ -5,14 +5,13 @@ use epics_rs::ad_core::params::ndarray_driver::NDArrayDriverParams;
 use epics_rs::asyn::error::AsynResult;
 use epics_rs::asyn::param::ParamType;
 use epics_rs::asyn::port::PortDriverBase;
-use epics_rs::asyn::port_handle::PortHandle;
 
 use crate::signals::{ChannelParams, SimConfig};
 use crate::types::MAX_SIGNALS;
 
 /// An undefined parameter reads as zero; see [`CSimParams::read_config`].
-async fn read_f64(handle: &PortHandle, reason: usize, addr: i32) -> f64 {
-    handle.read_float64(reason, addr).await.unwrap_or(0.0)
+fn read_f64(base: &PortDriverBase, reason: usize, addr: i32) -> f64 {
+    base.get_float64_param(reason, addr).unwrap_or(0.0)
 }
 
 /// Parameter indices, created in the same order as the C constructor
@@ -78,26 +77,25 @@ impl CSimParams {
     /// addresses 1..7 stay undefined until the `PINI YES` records of
     /// `ADCSimDetectorN.template` post theirs. Zero is substituted for an
     /// undefined parameter.
-    pub async fn read_config(&self, handle: &PortHandle, nd: &NDArrayDriverParams) -> SimConfig {
+    pub fn read_config(&self, base: &PortDriverBase, nd: &NDArrayDriverParams) -> SimConfig {
         let mut channels = [ChannelParams::default(); MAX_SIGNALS];
         for (j, c) in channels.iter_mut().enumerate() {
             let addr = j as i32;
-            c.amplitude = read_f64(handle, self.amplitude, addr).await;
-            c.offset = read_f64(handle, self.offset, addr).await;
-            c.period = read_f64(handle, self.period, addr).await;
-            c.phase = read_f64(handle, self.phase, addr).await;
-            c.noise = read_f64(handle, self.noise, addr).await;
+            c.amplitude = read_f64(base, self.amplitude, addr);
+            c.offset = read_f64(base, self.offset, addr);
+            c.period = read_f64(base, self.period, addr);
+            c.phase = read_f64(base, self.phase, addr);
+            c.noise = read_f64(base, self.noise, addr);
         }
 
         SimConfig {
-            num_time_points: handle
-                .read_int32(self.num_time_points, 0)
-                .await
+            num_time_points: base
+                .get_int32_param(self.num_time_points, 0)
                 .unwrap_or(0)
                 .max(0) as usize,
-            time_step: read_f64(handle, self.time_step, 0).await,
-            acquire_time: read_f64(handle, self.acquire_time, 0).await,
-            data_type: u8::try_from(handle.read_int32(nd.data_type, 0).await.unwrap_or(0))
+            time_step: read_f64(base, self.time_step, 0),
+            acquire_time: read_f64(base, self.acquire_time, 0),
+            data_type: u8::try_from(base.get_int32_param(nd.data_type, 0).unwrap_or(0))
                 .ok()
                 .and_then(NDDataType::from_ordinal)
                 // C `switch (dataType)` has no default: an out-of-range value
