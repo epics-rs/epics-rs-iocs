@@ -269,3 +269,36 @@ async fn the_2d_array_carries_the_attributes_file_set() {
     assert_eq!(value("Pv"), Some(NDAttrValue::Float64(2.5)));
     assert_eq!(value("Fn"), Some(NDAttrValue::String("tag:x".into())));
 }
+
+/// C `epicsThreadSleep` returns at once on a delay nanosleep refuses
+/// (ADCSimDetector.cpp:343); converting it to a `Duration` panicked the task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_period_too_long_to_sleep_does_not_end_the_task() {
+    let rt = create_c_sim_detector(
+        &epics_rs::asyn::registry::claim_port("CSIM_HUGE_PERIOD").unwrap(),
+        NUM_TIME_POINTS as i32,
+        NDDataType::Float64,
+        0,
+        0,
+    )
+    .unwrap();
+    let handle = rt.port_handle().clone();
+    let sim = rt.sim_params;
+    let nd = rt.nd_params;
+
+    handle.write_float64(sim.time_step, 0, 1e300).await.unwrap();
+    for addr in 0..MAX_SIGNALS as i32 {
+        handle.write_float64(sim.period, addr, 1.0).await.unwrap();
+    }
+    handle.write_int32(nd.acquire, 0, 1).await.unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while handle.read_int32(nd.array_counter, 0).await.unwrap() < 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the task stopped after a frame"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    handle.write_int32(nd.acquire, 0, 0).await.unwrap();
+}

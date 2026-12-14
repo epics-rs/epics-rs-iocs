@@ -1,10 +1,9 @@
 //! Port of `ADCSimDetector::simTask` (ADCSimDetector.cpp:270-346).
 
+use epics_libcom_rs::runtime::time::sleep_secs;
+use epics_rs::asyn::port_handle::PortHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
-use epics_rs::asyn::port_handle::PortHandle;
 
 use epics_rs::ad_core::error::ADResult;
 use epics_rs::ad_core::ndarray::{NDArray, NDDimension};
@@ -155,7 +154,7 @@ async fn sim_task(mut ctx: CSimTaskContext) {
         let (result, image, time_stamp, stamp, attributes) = match first {
             Ok(frame) => frame,
             Err(Skip::NoPoints) => {
-                rt::sleep(Duration::from_secs_f64(0.001)).await;
+                sleep_secs(0.001);
                 continue;
             }
             Err(Skip::Refused) => continue,
@@ -214,9 +213,7 @@ async fn sim_task(mut ctx: CSimTaskContext) {
         }) else {
             return;
         };
-        if delay > 0.0 {
-            rt::sleep(Duration::from_secs_f64(delay)).await;
-        }
+        sleep_secs(delay);
     }
 }
 
