@@ -225,9 +225,20 @@ mod tests {
     #[test]
     fn check_raw_file_accepts_a_file_written_in_the_start_second() {
         let p = scratch("same-second.raw");
-        let now = SystemTime::now();
         fs::write(&p, [0u8; 16]).unwrap();
-        assert_eq!(check_raw_file(&p, now, 16), FileState::Ready);
+        // Stamped by hand: Windows takes mtime from a clock ~16 ms coarser
+        // than SystemTime::now, which can put a fresh write in the second before.
+        let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(second + Duration::from_millis(200))
+            .unwrap();
+        assert_eq!(
+            check_raw_file(&p, second + Duration::from_millis(700), 16),
+            FileState::Ready
+        );
         fs::remove_file(&p).ok();
     }
 }
