@@ -161,7 +161,7 @@ members = [
 # the epics-rs revision that carries it.
 [workspace.metadata.dylint]
 libraries = [
-    { git = "https://github.com/epics-rs/epics-rs", rev = "035293ee04f39d2b6e2f93fe8abe8c4070904ccd", pattern = "lints/raw_float_format" },
+    { git = "https://github.com/epics-rs/epics-rs", rev = "117c61613edae28898d0b87370b3e4f624e80420", pattern = "lints/raw_float_format" },
 ]
 
 # Single source of truth for the epics-rs crate versions every driver/IOC
@@ -364,32 +364,34 @@ libraries = [
 # epics-seq-rs; nothing here calls the CA client, gateways or
 # `ClientChannel`.
 #
+# 0.38.1's breaks reach no code here; ad-plugins-rs moves to rust-hdf5 0.8.5.
+#
 # Cargo.lock pins the exact patch release.
-epics-rs = "0.38.0"
-asyn-rs = "0.38.0"
-epics-libcom-rs = "0.38.0"
+epics-rs = "0.38.1"
+asyn-rs = "0.38.1"
+epics-libcom-rs = "0.38.1"
 # The sequencer. Run time is the `runtime` feature; a build.rs compiling its
 # src/snl/*.st takes `default-features = false, features = ["snc"]`.
-epics-seq-rs = { version = "0.38.0", default-features = false }
-ad-core-rs = "0.38.0"
-ad-plugins-rs = "0.38.0"
+epics-seq-rs = { version = "0.38.1", default-features = false }
+ad-core-rs = "0.38.1"
+ad-plugins-rs = "0.38.1"
 # Modbus TCP/RTU/ASCII driver (drvModbusAsyn port).
-modbus-rs = { version = "0.38.0", package = "epics-modbus-rs" }
+modbus-rs = { version = "0.38.1", package = "epics-modbus-rs" }
 # mcaRecord + soft device support (epics-modules/mca's mcaRecord.c).
 # epics-rs's "mca" feature is `pub use mca_rs as mca` over this same
 # published crate, so drivers/mca keeps the direct dependency and the
 # version keeps being pinned in one place.
-mca-rs = "0.38.0"
+mca-rs = "0.38.1"
 # StreamDevice port (syringepump-ioc's Teledyne D/H).
-stream-rs = { version = "0.38.0", package = "epics-stream-rs" }
+stream-rs = { version = "0.38.1", package = "epics-stream-rs" }
 # float_roundtrip makes the parser correctly rounded, as C's strtod is;
 # without it some doubles parse 1 ULP off.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # libssh2, as C's HAVE_LIBSSH2 build links; motor-newport's `sftp` feature.
 ssh2 = { version = "0.9", default-features = false }
 # Dev-only CFloat gate (tools/ioc-conventions/tests/cfloat.rs). Never
-# published; the patch below takes it from epics-rs at the v0.38.0 rev.
+# published; the patch below takes it from epics-rs at the v0.38.1 rev.
 cfloat-gate = "0.0.0"
 
 [patch.crates-io]
-cfloat-gate = { git = "https://github.com/epics-rs/epics-rs", rev = "035293ee04f39d2b6e2f93fe8abe8c4070904ccd" }
+cfloat-gate = { git = "https://github.com/epics-rs/epics-rs", rev = "117c61613edae28898d0b87370b3e4f624e80420" }
