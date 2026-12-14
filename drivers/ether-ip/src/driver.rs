@@ -5,6 +5,7 @@
 //! as many tag reads/writes as fit under the transfer-buffer limit into one CIP
 //! MultiRequest, sends it, and fans the results back out to the tags.
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -767,7 +768,7 @@ fn scan_pass(plc: &Arc<Plc>, conn: &mut Option<Connection>) -> Option<Duration> 
 
             if ok {
                 // Re-schedule exactly, from the start of this scan.
-                *list.scheduled.lock() = t0 + Duration::from_secs_f64(list.period);
+                *list.scheduled.lock() = t0 + duration_from_secs(list.period);
             } else {
                 *list.scheduled.lock() = Instant::now() + timeout();
                 plc.stats.lock().plc_errors += 1;

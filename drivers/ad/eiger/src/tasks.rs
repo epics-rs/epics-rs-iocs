@@ -7,6 +7,7 @@
 //! [`rt::command_channel`]s and the `epicsEvent`s become either a channel
 //! message or an atomic flag, whichever matches how the event is consumed.
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -657,7 +658,7 @@ async fn acquire(s: &Arc<Shared>, ch: &mut TaskChannels) -> bool {
                 );
                 set_shutter(s, true).await;
                 let exposure = (trigger_mode == TRIGGER_MODE_INTE).then_some(acquire_time);
-                let timeout = Duration::from_secs_f64(trigger_timeout.max(0.0));
+                let timeout = duration_from_secs(trigger_timeout.max(0.0));
                 let _ = s.rest().trigger(timeout, exposure);
                 set_shutter(s, false).await;
                 triggers += 1;

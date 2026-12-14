@@ -2,6 +2,7 @@
 //! equivalent, and a small time helper. Values mirror `specsAnalyser.h`/
 //! `specsAnalyser.cpp` verbatim.
 
+use epics_libcom_rs::runtime::time::FAR_FUTURE;
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
@@ -117,12 +118,10 @@ impl Event {
 /// Convert a C `double` seconds timeout/delay into a `Duration`, clamping any
 /// non-positive encoding to zero (`specsAnalyser.cpp:692-693`'s `delay >= 0.0`
 /// guard, generalised the way the mar345 port already does it).
+/// A value too large for a `Duration` is zero too; the rest is capped at
+/// `FAR_FUTURE` so a deadline built on it cannot overflow.
 pub fn secs(v: f64) -> Duration {
-    if v.is_finite() && v > 0.0 {
-        Duration::from_secs_f64(v)
-    } else {
-        Duration::ZERO
-    }
+    Duration::try_from_secs_f64(v).map_or(Duration::ZERO, |d| d.min(FAR_FUTURE))
 }
 
 #[cfg(test)]
@@ -172,5 +171,12 @@ mod tests {
         assert_eq!(secs(0.0), Duration::ZERO);
         assert_eq!(secs(f64::NAN), Duration::ZERO);
         assert_eq!(secs(1.5), Duration::from_secs_f64(1.5));
+    }
+
+    #[test]
+    fn secs_never_panics_and_caps_a_deadline() {
+        assert_eq!(secs(f64::INFINITY), Duration::ZERO);
+        assert_eq!(secs(1e300), Duration::ZERO);
+        assert_eq!(secs(1e18), FAR_FUTURE);
     }
 }

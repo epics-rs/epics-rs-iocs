@@ -6,6 +6,7 @@
 //! its own; the status read blocks that thread on the BIS port as C's
 //! `pasynOctetSyncIO->read` does.
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -235,7 +236,7 @@ async fn expose(ctx: &AcquisitionContext) -> Result<Exposure, Abort> {
     }
 
     let start = Instant::now();
-    let exposure_time = Duration::from_secs_f64(exposure.acquire_time.max(0.0));
+    let exposure_time = duration_from_secs(exposure.acquire_time.max(0.0));
     let mut stopped = false;
     while start.elapsed() < exposure_time {
         if ctx.shared.stop_requested.load(Ordering::Acquire) {
@@ -308,8 +309,8 @@ async fn publish_frame(
     )
     .await;
 
-    let deadline = Duration::from_secs_f64(exposure.acquire_time.max(0.0))
-        + Duration::from_secs_f64(exposure.sfrm_timeout.max(0.0));
+    let deadline = duration_from_secs(exposure.acquire_time.max(0.0))
+        + duration_from_secs(exposure.sfrm_timeout.max(0.0));
     let path = Path::new(&exposure.file_name);
     let written_after = SystemTime::now() - CLOCK_SKEW_ALLOWANCE;
     wait_for_file(ctx, path, written_after, deadline).await?;

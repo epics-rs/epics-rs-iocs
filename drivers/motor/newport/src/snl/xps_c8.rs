@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use epics_seq_rs::c::CSrc;
 use epics_seq_rs::{ProgramVars, StateSet};
@@ -39,7 +38,7 @@ pub(super) fn tcp_connect_to_server<V: ProgramVars>(
         index,
         &port,
         mode,
-        Duration::from_secs_f64(timeout.abs()),
+        epics_libcom_rs::runtime::time::duration_from_secs(timeout.abs()),
     );
     SOCKETS.lock().unwrap().insert(index, Arc::new(socket));
     index

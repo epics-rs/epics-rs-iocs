@@ -1,4 +1,4 @@
-use std::time::Duration;
+use epics_libcom_rs::runtime::time::{duration_from_secs, sleep_secs};
 
 use epics_rs::asyn::param::ParamValue;
 use epics_rs::asyn::port_handle::PortHandle;
@@ -92,7 +92,7 @@ async fn set_shutter_via_handle(handle: &PortHandle, ad: &ADBaseParams, open: bo
             // to this driver).
             let delay = open_delay - close_delay;
             if delay > 0.0 {
-                rt::sleep(Duration::from_secs_f64(delay)).await;
+                sleep_secs(delay);
             }
         }
     }
@@ -388,7 +388,7 @@ async fn acquisition_loop_async(mut ctx: AcquisitionContext) {
                 .await;
             let _ = ctx.handle.call_param_callbacks(0).await;
 
-            match rt::timeout(Duration::from_secs_f64(delay), ctx.acq_rx.recv()).await {
+            match rt::timeout(duration_from_secs(delay), ctx.acq_rx.recv()).await {
                 Ok(Some(AcqCommand::Stop)) | Ok(None) => break,
                 _ => {}
             }

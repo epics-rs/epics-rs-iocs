@@ -51,6 +51,7 @@
 //!   `size_t` (i.e. `SIZE_MAX`) for `WSTRING`/`BIGTYPE`/unknown ids; every
 //!   caller treats it as a length. [`AdsType::element_size`] returns `None`.
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -542,8 +543,8 @@ impl AdsShared {
             ADSIGRP_SYM_VERSION,
             0,
             1,
-            Duration::from_secs_f64(self.cfg.default_sample_time_ms / 1000.0),
-            Duration::from_secs_f64(self.cfg.default_max_delay_time_ms / 1000.0),
+            duration_from_secs(self.cfg.default_sample_time_ms / 1000.0),
+            duration_from_secs(self.cfg.default_max_delay_time_ms / 1000.0),
         ) {
             Ok(handle) => {
                 if let Some(port) = self.ports.lock().iter_mut().find(|p| p.ams_port == ams_port) {
@@ -732,8 +733,8 @@ impl AdsShared {
                 g,
                 o,
                 p.plc_size,
-                Duration::from_secs_f64(p.info.sample_time_ms / 1000.0),
-                Duration::from_secs_f64(p.info.max_delay_time_ms / 1000.0),
+                duration_from_secs(p.info.sample_time_ms / 1000.0),
+                duration_from_secs(p.info.max_delay_time_ms / 1000.0),
             )
         };
         let handle = client

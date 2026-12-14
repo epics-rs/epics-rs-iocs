@@ -1,5 +1,6 @@
+use epics_libcom_rs::runtime::time::sleep_secs;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use epics_rs::asyn::param::ParamValue;
 use epics_rs::asyn::port::PortDriver;
@@ -321,7 +322,7 @@ fn poller_loop(
 
         // C :2847-2848; the ctor sets POLL_SLEEP_MS.
         let poll_ms = get_float(&handle, params.poll_sleep_ms, 0);
-        std::thread::sleep(Duration::from_secs_f64(poll_ms.max(0.0) / 1000.0));
+        sleep_secs(poll_ms / 1000.0);
     }
 }
 
