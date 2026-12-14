@@ -6,6 +6,7 @@
 //! into service calls, and dispatches everything the server sends back into the
 //! items. Records never touch the connection.
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Write};
@@ -859,7 +860,7 @@ impl SessionWorker {
                     // interval between attempts (`iocshVariables.h:24`); an
                     // `opcuaConnect` meanwhile is C's immediate `connect(true)`.
                     let retry = defaults::CONNECT_TIMEOUT.get().max(0.1);
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs_f64(retry);
+                    let deadline = tokio::time::Instant::now() + duration_from_secs(retry);
                     loop {
                         tokio::select! {
                             _ = tokio::time::sleep_until(deadline) => {
@@ -1232,7 +1233,7 @@ impl SessionWorker {
         } else {
             min
         };
-        Instant::now() + Duration::from_secs_f64(hold_off / 1000.0)
+        Instant::now() + duration_from_secs(hold_off / 1000.0)
     }
 
     /// How many *items* one Read may carry.

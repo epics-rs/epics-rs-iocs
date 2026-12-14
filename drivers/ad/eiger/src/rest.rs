@@ -7,6 +7,7 @@
 //! name patterns, sequence-id extraction) is factored into pure functions so it
 //! can be tested without a detector.
 
+use epics_libcom_rs::runtime::time::sleep_secs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -555,7 +556,7 @@ impl RestApi {
         )?;
         let elapsed = start.elapsed().as_secs_f64();
         if elapsed < exposure {
-            std::thread::sleep(Duration::from_secs_f64(exposure - elapsed));
+            sleep_secs(exposure - elapsed);
         }
         Ok(())
     }

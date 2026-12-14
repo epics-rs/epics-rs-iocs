@@ -338,7 +338,7 @@ impl ADDriver for BrukerDetector {
             close_delay
         };
         if delay > 0.0 {
-            std::thread::sleep(std::time::Duration::from_secs_f64(delay));
+            epics_libcom_rs::runtime::time::sleep_secs(delay);
         }
         let _ = self.ad.port_base.call_param_callbacks(0);
     }

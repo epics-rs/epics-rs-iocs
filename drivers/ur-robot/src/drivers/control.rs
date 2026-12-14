@@ -4,6 +4,7 @@
 //! per joint / pose element). The poll thread drives the asynchronous-motion
 //! state machine and watches for a custom URScript finishing.
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -571,7 +572,7 @@ impl PortDriver for ControlDriver {
             // waits for try_connect (C refuses the write and the offset is lost).
             let mut inner = self.inner.lock();
             if reason == p.custom_script_timeout {
-                inner.custom_script_timeout = Duration::from_secs_f64(value.max(0.0));
+                inner.custom_script_timeout = duration_from_secs(value.max(0.0));
                 return Ok(());
             }
             if reason == p.jog_acceleration {
@@ -1137,6 +1138,7 @@ mod tests {
     use super::*;
     use crate::dashboard::PolyScopeVersion;
     use crate::registry::DashboardState;
+    use epics_libcom_rs::runtime::time::FAR_FUTURE;
 
     /// Privileged port 1: no test can bind it, so a connect is always refused.
     /// A freed ephemeral port can be taken by a concurrent test's listener.
@@ -1291,6 +1293,38 @@ mod tests {
         let mut updates = Vec::new();
         inner.motion_task_done(p, &mut updates);
         assert_eq!(int_update(&updates, p.motion_done_count), Some(2));
+    }
+
+    /// A script timeout no `Duration` can hold is taken, not a panic in the
+    /// port's write path.
+    #[test]
+    fn an_unrepresentable_script_timeout_is_taken() {
+        let dash = DashboardHandle::new("127.0.0.1");
+        dash.set(DashboardState {
+            polyscope: Some(PolyScopeVersion::default()),
+            ..Default::default()
+        });
+        registry::register_dashboard("CTRL_TMO_DASH", dash).expect("fresh port name");
+        registry::register_receive("CTRL_TMO_RECV", ReceiveHandle::new()).expect("fresh port name");
+        let script_server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let script_port = script_server.local_addr().expect("addr").port();
+        let mut drv = ControlDriver::with_script_port(
+            "CTRL_TMO",
+            "CTRL_TMO_DASH",
+            "CTRL_TMO_RECV",
+            script_port,
+        )
+        .expect("driver");
+        let reason = drv.params().custom_script_timeout;
+        for (value, taken) in [
+            (f64::INFINITY, FAR_FUTURE),
+            (1e300, FAR_FUTURE),
+            (-1.0, Duration::ZERO),
+        ] {
+            drv.write_float64(&mut AsynUser::new(reason), value)
+                .unwrap();
+            assert_eq!(drv.inner().lock().custom_script_timeout, taken, "{value}");
+        }
     }
 
     /// The boot race B3 closes for the control port: PINI writes the six

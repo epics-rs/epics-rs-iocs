@@ -1,6 +1,7 @@
 //! Constants, the mar345 mode/status enums, the `epicsEvent` equivalent and
 //! small time helpers. Values mirror `mar345.cpp` verbatim.
 
+use epics_libcom_rs::runtime::time::FAR_FUTURE;
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
@@ -165,12 +166,10 @@ impl Event {
 
 /// Convert a C `double` seconds timeout into a `Duration`, clamping any
 /// non-positive encoding to zero.
+/// A value too large for a `Duration` is zero too; the rest is capped at
+/// `FAR_FUTURE` so a deadline built on it cannot overflow.
 pub fn secs(v: f64) -> Duration {
-    if v.is_finite() && v > 0.0 {
-        Duration::from_secs_f64(v)
-    } else {
-        Duration::ZERO
-    }
+    Duration::try_from_secs_f64(v).map_or(Duration::ZERO, |d| d.min(FAR_FUTURE))
 }
 
 #[cfg(test)]
@@ -216,5 +215,12 @@ mod tests {
             assert_eq!(Mode::from_i32(v).unwrap() as i32, v);
         }
         assert_eq!(Mode::from_i32(4), None);
+    }
+
+    #[test]
+    fn secs_never_panics_and_caps_a_deadline() {
+        assert_eq!(secs(f64::INFINITY), Duration::ZERO);
+        assert_eq!(secs(1e300), Duration::ZERO);
+        assert_eq!(secs(1e18), FAR_FUTURE);
     }
 }

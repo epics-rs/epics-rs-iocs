@@ -1,9 +1,9 @@
 //! The acquisition task (port of `mythen::acquisitionTask` and
 //! `mythen::dataCallback`, mythen.cpp:838 and :950).
 
+use epics_libcom_rs::runtime::time::duration_from_secs;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use epics_rs::ad_core::attributes::{NDAttrSource, NDAttrValue, NDAttribute, NDAttributeList};
 use epics_rs::ad_core::color::NDColorMode;
@@ -90,7 +90,7 @@ async fn acquire(s: &Arc<Shared>) {
         return;
     };
     let acquire_time = s.get_f64(s.ad.acquire_time).await;
-    let timeout = M1K_TIMEOUT + Duration::from_secs_f64(acquire_time.max(0.0));
+    let timeout = M1K_TIMEOUT + duration_from_secs(acquire_time.max(0.0));
     // Raw readout packs several channels into one 32-bit word; a corrected
     // readout is one word per channel.
     let decode_nbits = if read_mode == READ_MODE_RAW {
